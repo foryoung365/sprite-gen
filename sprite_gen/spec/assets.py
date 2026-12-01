@@ -373,6 +373,8 @@ def _load_asset(source, snapshot, *, state=None, fps=None, anchor=None):
             meta.update({key: selected[key] for key in PLAYBACK_FIELDS if key in selected})
             meta.update(state=state, direction=state)
             declared_anchor = selected.get("anchor", declared_anchor)
+            if data.get("world_origin_anchor") is True and anchor is None:
+                meta["world_origin_anchor"] = True
         elif isinstance(data.get("rows"), list) and "cell" in data:
             # Row-labelled direction sheets: explicit row order, never compass sorting.
             rows = data["rows"]

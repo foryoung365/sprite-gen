@@ -75,6 +75,7 @@ class Row:
     delay_ms: float
     body_h: int | None
     sha256: str
+    world_origin_anchor: bool = False
 
     def origin(self) -> tuple[int, int]:
         """Where each cell's top-left corner goes with the set's pivot at (0, 0). A pivot between two pixels
@@ -108,12 +109,15 @@ def read_row(loop_dir: Path, view: str) -> Row:
     try:
         seq = load_asset(metas[0])
         meta = json.loads(metas[0].read_text(encoding="utf-8"))
+        if meta.get("world_origin_anchor") is True and meta.get("anchor") is None:
+            raise ValueError("world-origin strip requires an explicit anchor")
     except (OSError, ValueError) as exc:
         raise SystemExit(f"{PROG}: {d}: {exc}") from exc
     body_h = meta.get("body_h")
     return Row(code=code, view=view, dir=d, name=name, frames=tuple(seq.frames), anchor=(float(seq.anchor[0]), float(seq.anchor[1])),
                delay_ms=meta["delay_ms"], body_h=int(body_h) if body_h is not None else None,
-               sha256=hashlib.sha256(strip.read_bytes()).hexdigest())
+               sha256=hashlib.sha256(strip.read_bytes()).hexdigest(),
+               world_origin_anchor=meta.get("world_origin_anchor") is True)
 
 
 def _box(im: Image.Image) -> tuple[int, int, int, int] | None:
@@ -159,6 +163,9 @@ def lay(rows: list[Row], centre: Image.Image | None = None) -> tuple[Image.Image
     """The sheet (rows in the given order, a frame a column), the centre picture's cell, and the geometry:
     `cell_w`, `cell_h`, `baseline_y`, `anchor`, `columns`, each row's `body_bottom_y`, the centre's `box`.
     Coordinates are the set's: its pivot at (0, 0), every row's own pivot laid on it."""
+    world_origin = all(row.world_origin_anchor for row in rows)
+    if not world_origin and any(row.world_origin_anchor for row in rows):
+        raise ValueError("direction sheet cannot mix world-origin and legacy pivots")
     boxes: list[tuple[int, int, int, int]] = []
     bottoms = []
     for row in rows:
@@ -168,7 +175,7 @@ def lay(rows: list[Row], centre: Image.Image | None = None) -> tuple[Image.Image
             raise SystemExit(f"{PROG}: {row.dir}: no cell of its strip holds a body (every pixel under alpha {ALPHA_SOLID})")
         boxes += [(b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy) for b in map(_box, row.frames) if b]
         bottoms.append(max(bodies))
-    ground = max(bottoms)
+    ground = 0 if world_origin else max(bottoms)
     place = None
     if centre is not None:
         # its body's box centred on the pivot and its body's lowest pixel on the ground line
@@ -185,7 +192,8 @@ def lay(rows: list[Row], centre: Image.Image | None = None) -> tuple[Image.Image
         for k, frame in enumerate(row.frames):
             # cells never overlap, so each is copied as it is (a crop past the strip's edge is transparent)
             sheet.paste(frame.crop((left - ox, top - oy, left - ox + cell_w, top - oy + cell_h)), (k * cell_w, r * cell_h))
-    geometry: dict[str, Any] = {"cell_w": cell_w, "cell_h": cell_h, "baseline_y": ground - top, "anchor": [half, ground - top],
+    geometry: dict[str, Any] = {"cell_w": cell_w, "cell_h": cell_h, "baseline_y": ground - top,
+                                "anchor": [half, ground - top],
                                 "columns": columns, "body_bottom_y": [b - top for b in bottoms]}
     cell = None
     if centre is not None and place is not None:
@@ -224,6 +232,8 @@ def make_sheet(loop_dirs: list[Path], views: list[str] | None, *, out_dir: Path,
                  for i, (r, bottom) in enumerate(zip(rows, geometry["body_bottom_y"]))],
         "center": ({"png": f"{name}.center.png", **centre_record, "box": geometry["center_box"]} if centre_record else None),
     }
+    if all(row.world_origin_anchor for row in rows):
+        record["world_origin_anchor"] = True
     out = Path(out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     sheet.save(out / record["sheet"])

@@ -21,6 +21,7 @@ import pytest
 from PIL import Image
 
 from sprite_gen import cli
+from sprite_gen.compose.game_pack import pack
 from sprite_gen.video import set_sheet
 
 DELAY = 41.67
@@ -108,6 +109,31 @@ def test_rows_take_the_compass_order_whatever_order_the_loops_are_given_in(tmp_p
     for (r, _k), cell in _cells(sheet, meta).items():
         solid = np.asarray(cell)[..., 3] == 255
         assert {tuple(c) for c in np.asarray(cell)[..., :3][solid]} == {COLOURS[meta["order"][r]]}
+
+
+@pytest.mark.parametrize(("source_y", "packed_y"), [(40, 35), (2, -3)])
+def test_world_origin_survives_sheet_and_pack_when_outside_ink(tmp_path, source_y, packed_y):
+    im = Image.new("RGBA", (20, 40))
+    im.paste((255, 255, 255, 255), (8, 5, 12, 35))
+    source = _loop(tmp_path, "running", [im], anchor=[10, source_y])
+    strip_path = source / "walk.strip.json"
+    strip = json.loads(strip_path.read_text(encoding="utf-8"))
+    strip["world_origin_anchor"] = True
+    strip_path.write_text(json.dumps(strip), encoding="utf-8")
+    sheet, _ = _make(tmp_path, [source], [VIEWS["E"]])
+    assert sheet["baseline_y"] == packed_y
+    assert sheet["anchor"] == [2, packed_y]
+    assert sheet["rows"][0]["body_bottom_y"] == 30
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "version": 1,
+        "assets": [{"id": "run", "source": "out/walk.sheet.json", "display": {"height": 60}}],
+    }), encoding="utf-8")
+    pack_dir = tmp_path / "pack"
+    pack(request, pack_dir)
+    manifest = json.loads((pack_dir / "game-pack.json").read_text(encoding="utf-8"))
+    assert manifest["animations"]["run/E"]["anchor"] == [4, 2 * packed_y]
+    assert manifest["animations"]["run/E"]["world_origin_anchor"] is True
 
 
 def test_every_row_is_laid_as_cut_on_one_ground_line(tmp_path):

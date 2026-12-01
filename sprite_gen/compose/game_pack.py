@@ -155,6 +155,8 @@ def _policy(sequence, entry):
                 or not 0 <= event["frame"] < count or not isinstance(event.get("name"), str) or not event["name"]):
             raise ValueError("each event needs a zero-based playback frame and a name")
     result["durations_ms"] = [duration * 1000 for duration in sequence.durations]
+    if metadata.get("world_origin_anchor") is True:
+        result["world_origin_anchor"] = True
     return result
 
 
