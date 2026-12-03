@@ -117,3 +117,7 @@ Python API: `analyze_motion(sequence, *, contacts=None, foot_box=None, facing=No
 Repeated tracked poses retain their complete elapsed duration. Velocity uses distinct pose onset times; duplicate holds add time but do not add independent votes. The last hold remains part of the clip duration without inventing a later displacement endpoint. Confidence is a conditional heuristic, not a calibrated probability of contact.
 
 Scene consumes only verified measurements for the matching selected asset and requires an explicit direction relative to a declared plane or the world. Measurement does not automatically apply stride to any scene or sprite.
+
+## Sprite acceptance
+
+`inspect-sprite`, `inspect-action-colors` and `inspect-lineup` turn these measurements into verdicts on finished sequences: cell bounds, holes and inner translucency, jump frames, gait, the impact frame, the KO fall, material colour across actions and silhouette lineups. Each writes a JSON report and exits 0, 1 or 2. See [sprite-acceptance](sprite-acceptance.md).

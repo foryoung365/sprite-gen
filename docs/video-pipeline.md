@@ -141,6 +141,76 @@ if on a treadmill and keeps facing the viewer, away from the viewer or `{facing}
 so a caller describes the gait (a sneak, a march, a lazy stroll) and the engine keeps it on the
 spot.
 
+### The motion paragraph — required for every motion clip
+
+A built-in state sentence is one line ("walks naturally in place, as if on a treadmill"). It does not
+say how the legs step, how long a stride is or which foot carries the weight. Clips filmed on it
+alone have come back with legs split apart, feet crossing and sliding, and a weapon passing to the
+other hand. So **every motion clip a character is delivered with is filmed with its own `--motion`
+paragraph**, written for that character and that motion. Never film on the one-line default alone.
+
+The paragraph adds detail inside the engine's frame and never replaces it. `--motion` swaps only the
+state sentence. The view, camera, background and design rules still follow, and so do `HOLD_TEXT`,
+`GAIT_HOLD_TEXT` and `REPEAT_TEXT`. `--direction`, `--facing` and `--handed` add their own sentences.
+The paragraph says none of those again and never contradicts them. Leave out the view, the camera,
+the background and "in place" or "on a treadmill". A paragraph that quotes an engine rule gets the
+rule a second time ([prompt assembly](prompt-assembly.md)). The built-in sentences stay as they are:
+`tests/gen/test_prompt_freeze.py` locks them, and `video-set`'s own recipe films better than a
+hand-written prompt. The paragraph fills in what the recipe leaves open.
+
+Before any paid take, print the whole prompt with `sprite-gen video-prompt` (the same `--state`,
+`--direction`, `--facing`, `--handed`, `--body-plan` and `--motion`) and read it through. Keep the
+printed prompt and the paragraph in that motion's command record.
+
+A paragraph covers six things:
+
+1. **Start and end pose.** It starts from the model-sheet stance. A loop ends back on that stance,
+   and a single play says the pose it stops on.
+2. **Beats.** In time order, what happens in each beat, with its rough share of the clip, such as
+   0–20% wind-up, 20–35% strike, impact at 35%. Short clip models (3 s) need the beats packed
+   tighter.
+3. **Support and contact.** For every beat, which foot or part carries the weight, and when each one
+   leaves the ground and lands.
+4. **Limits.** Stride length, how far the body leans forward or back, jump height and how wide the
+   weapon swings.
+5. **Rigid parts and attachments.** Which hand holds each weapon, shield, backpack or shoulder cannon,
+   or where it is mounted, and which way it points. These stay rigid the whole clip: they never bend
+   and never change hands. A cape or hair follows the body.
+6. **Don'ts.** The motion's usual failures, one "do not …" each.
+
+What each motion must say:
+
+| Motion | Must say |
+|---|---|
+| idle | Breathing and a slight weight shift only. The feet do not move and the weapon does not move. |
+| walk, run | The feet alternate strictly: while one foot carries the weight, the other swings forward. A walk stride is about half a leg length, and a run's up to one leg length. The knees bend forward. The legs move forward and back under the body and never spread sideways or split. The feet never cross, overlap or slide. A free arm swings with the opposite leg. A walk keeps at least one foot on the ground at every moment. A body without legs (wheels, hovering) says how it moves and grows no legs. |
+| attack | Wind-up (draw back) → strike → impact (the point of contact and the furthest-reaching frame) → recovery to the stance. The impact frame reads clearly. |
+| hurt | A short recoil or one step back, then the stance again. It does not fall or kneel. |
+| death / KO | Hit → loss of balance → fall (one bounce at most) → still. Once down, the head, torso and limbs are still recognisable, and the attachments lie beside or under the body, never floating. About half a second from the hit to the ground. |
+| victory | One clear celebration, then a held pose, with the attachments as the design has them. |
+
+The paragraph is only the motion. Example, a walk for a character with a spear in the right hand:
+
+```text
+One full walk cycle starting from the stance. 0–25%: the right foot steps forward about half a leg
+length and lands heel first while the left foot behind carries the weight. 25–50%: the weight moves
+onto the right foot; the left foot lifts and swings forward under the body. 50–75%: the left foot
+steps forward and lands while the right foot behind carries the weight. 75–100%: the weight moves
+onto the left foot and the right foot swings forward back to the starting pose. The legs always move
+forward and back directly under the body with the knees pointing forward. Do not spread the legs
+sideways or split them. Do not cross, overlap or slide the feet. At least one foot is on the ground
+at every moment. The left arm swings forward with the right leg and back with the left leg. The right
+hand holds the spear upright the whole time: it stays straight and never changes hands.
+```
+
+Keep each paragraph in a text file beside the command record and pass it whole:
+
+```bash
+sprite-gen video-prompt --direction side --state walk --facing right --motion "$(cat motions/walk.txt)"
+sprite-gen video-set --base side=side.png --states idle,walk,attack \
+  --motion "walk=$(cat motions/walk.txt)" --motion "attack=$(cat motions/attack.txt)" --out-dir set/
+```
+
 **A front or back walk starts mid-step.** `video-set` does this before
 the canvas (`--walk-start redraw`, the default): one `sprite-gen gen --ref <base>` call per front or
 back walk, on the base's own key, kept as `walk-start.png` with its report and reused while the
@@ -1169,6 +1239,10 @@ The outputs are `<name>.strip.png`, `<name>.strip.json`, `<name>.gif` (plays onc
   In `video-loop` and `video-set`, `--color-lock` defaults to `off`; pass `--color-lock on` (and optional `--color-lock-strength`, `--color-lock-master` on `video-loop`) to lock the final cut frames and record before/after `hue_flips_per_pair`, `region_spread_mean`, `region_spread_max`, and `foreign_share` in `loop.report.json` and `strip.json`.
 - **Attack retiming event timeline (`video-loop --action-retime`, `--hit-frame`, `--hit-stop-ms`)**: when attack retiming runs, `action_retime` in `loop.report.json` and `strip.json` includes `hit_source` (`"explicit"` or `"auto"`), `hit_source_frame`, `hit_output_frame`, `hit_stop_ms`, `duration_ms`, and `events` (`in`, `hit`, `cancel`, `end`, each with `frame`, `at_ms`, `tick_60hz`), with a monotonic forward-recovery assertion. Pass `--hit-frame <0-based source frame>` (`video-loop`) to pin non-thrust impacts and `--hit-stop-ms <ms>` (`video-loop` / `video-set`; `0` disables extra hit-stop frames).
 - **Retake fix clauses (`--fix`)**: when `video-frames` refuses a clip on `framing_guard` or `edge_contact` / keying, `frames.report.json` includes `suggested_fixes` (and prints `suggested --fix: ...` on stderr). Pass repeatable `--fix <clause-id-or-text>` to `video-prompt` or `video-set` to append verified clauses (`camera-locked`, `inside-frame`, `keep-colours`, `never-turn`, etc.) without altering baseline prompts when omitted. For `walk`, `run`, and `jump`, `feet-planted` is automatically rewritten to `feet-ground-line`.
+
+## 10. Acceptance before delivery
+
+Run `inspect-sprite` on every finished strip or atlas, `inspect-action-colors` across a character's actions and `inspect-lineup` across a chapter's cast before anything is delivered ([sprite-acceptance](sprite-acceptance.md)). Readability is judged by watching the loop play: a gate's or a reviewer's opinion on readability is advice only. Structural problems always block: holes, rigid parts that bend, frames past the cell edge, jump frames and a KO that never falls. A failed check's `suggested_fix_clauses` name the `--fix` clauses for a retake.
 
 ## Related
 

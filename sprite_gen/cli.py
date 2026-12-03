@@ -13,6 +13,7 @@ from sprite_gen.background import tile
 from sprite_gen.curate import anchor
 from sprite_gen.compose import compose_atlas, compose_cycle, compose_gif, export_aseprite, export_pngs
 from sprite_gen.compose import game_pack
+from sprite_gen.qa import accept_colors, accept_lineup, accept_sprite
 from sprite_gen.qa import correction_loop, inspect, preview, score, motion
 from sprite_gen.qa import handed as handed_check
 from sprite_gen.frames import cutout, extract, slice_sheet, ui_kit, unpack_atlas
@@ -223,6 +224,9 @@ COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None], Callab
     "sound": ("Generate a named game sound or instrumental music with browser audio exports.", sound.add_arguments, sound.run),
     "background-tile": ("Quilt a repeating RGBA background and measure its join.", tile.add_arguments, tile.run),
     "shadow": ("Project silhouette shadows from any supported asset.", shadow.add_arguments, shadow.run),
+    "inspect-sprite": ("Inspect sprite sequence integrity and motion.", accept_sprite.add_arguments, accept_sprite.run_cli),
+    "inspect-action-colors": ("Measure labeled material color consistency across actions.", accept_colors.add_arguments, accept_colors.run_cli),
+    "inspect-lineup": ("Compare normalized sprite silhouettes and palettes.", accept_lineup.add_arguments, accept_lineup.run_cli),
     "inspect-motion": ("Measure asset timing and contact evidence without changing animation.", motion.add_arguments, motion.run),
     "scene-render": ("Render referenced assets using scene placement, camera and lighting.", render.add_arguments, render.run),
     "scene-inspect": ("Measure scene loops, viewport clipping and repeated joins.", inspect_scene.add_arguments, inspect_scene.run),

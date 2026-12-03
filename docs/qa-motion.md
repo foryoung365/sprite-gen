@@ -33,6 +33,8 @@ This rule is for image rows. A video loop's jump frames, its cut and its set len
 
 Record the per-state motion verdict in `qa-notes.md`.
 
+Before delivery, run the deterministic acceptance checks on the finished sequence as well ([sprite-acceptance](sprite-acceptance.md)). Watching it play still decides readability.
+
 ## Related
 
 - [`../SKILL.md`](../SKILL.md) — QA 자동 체크 목록 + report 포맷
