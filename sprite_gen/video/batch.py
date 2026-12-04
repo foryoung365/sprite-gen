@@ -854,7 +854,7 @@ def run_item(
                                facing=facing if direction in handed_mod.LATERAL_VIEWS else "right", view=direction,
                                fill_held=fill_held, out_fps=out_fps, air_retime=air_retime, action_retime=action_retime,
                                hit_stop_ms=hit_stop_ms, color_lock=color_lock, color_lock_strength=color_lock_strength,
-                               meters_per_px=meters_per_px)
+                               meters_per_px=meters_per_px, body_plan=body_plan)
         result["loop"] = {"kind": lp["cycle"].get("kind", "periodic"), "cycle": lp["cycle"]["length"], "period": lp["cycle"]["period_global"], "cycle_ratio": round(lp["cycle"]["ratio"], 3), "seam_ratio": lp["resampled_seam_ratio"], "n_out": lp["n_out"], "drift_px": lp["strip"].get("drift_px", 0), "gif": lp["gif"]["file"], "webp": lp["webp"]["file"], "strip": lp["strip"]["path"]}
         result["loop"]["review_recommended"] = lp["cycle"].get("review_recommended", False)
         result["loop"]["half_period_guard"] = lp["cycle"].get("half_period_guard")
@@ -984,6 +984,7 @@ def run_item(
             env_model = (os.environ.get(higgsfield_video.MODEL_ENV) or "").strip()
             auto_magenta = (
                 not lifetime
+                and key != "white"
                 and uses_magi2(pins=pins, end_frame=end_frame)
                 and (video_runner is run_video_cli or env_model in higgsfield_video.MAGI2_MODELS)
             )
@@ -992,6 +993,13 @@ def run_item(
                 canvas_extra["target_key"] = "magenta"
                 if fit == "state":
                     canvas_extra["bottom_pad"] = MAGI2_BOTTOM_PAD
+            if not lifetime and key in canvas_mod.TARGET_KEYS:
+                with Image.open(still) as image:
+                    if (canvas_mod._transparent_corners(image)
+                            or canvas_mod.resolve_key(canvas_mod.corner_key(image), "auto") is not None):
+                        canvas_extra["target_key"] = key
+            elif not lifetime and key == "white":
+                canvas_extra["key"] = key
             canvas_report = canvas_mod.run_canvas(still, canvas_png, state=effect.STATE if lifetime else state, shape=shape, facing=facing if direction not in ("front", "back") else "right", headroom=None, lead=None, report_path=canvas_report_path, fit=fit, view=direction, **canvas_extra)
             if facing_report is not None:
                 canvas_report["facing_check"] = facing_report
@@ -1482,9 +1490,15 @@ def run_set(
             batch_report: dict[str, Any] = {}
             batch_error = None
             if tasks:
+                conc = max(1, concurrency)
+                stagger_ms = max(0, int(round(gap * 1000)))
+                item_names = [task["id"] for task in tasks]
+                print(f"[video-set] ego-flow: submitting {len(tasks)} clip(s) via ego-flow batch "
+                      f"(concurrency={conc}, stagger={gap:g}s): {', '.join(item_names)}",
+                      file=sys.stderr, flush=True)
                 try:
-                    batch_report = ego_flow.run_batch(tasks, concurrency=max(1, concurrency),
-                                                      stagger_ms=max(0, int(round(gap * 1000))), project_title=root.name)
+                    batch_report = ego_flow.run_batch(tasks, concurrency=conc, stagger_ms=stagger_ms,
+                                                      project_title=root.name)
                 except ego_flow.EgoFlowError as exc:
                     batch_error = str(exc)
             jobs = {job["id"]: job for job in batch_report.get("jobs", [])}

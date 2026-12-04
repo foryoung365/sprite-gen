@@ -285,8 +285,12 @@ def _run_ego_flow_stage(run_dir: Path, request: dict[str, Any], states: list[str
             return results
         batch_error = None
         batch_report: dict[str, Any] = {}
+        conc = max(1, concurrency)
+        state_names = [row.result["state"] for row in pending]
+        print(f"[gen-set] ego-flow: submitting {len(pending)} row(s) via ego-flow batch "
+              f"(concurrency={conc}): {', '.join(state_names)}", file=sys.stderr, flush=True)
         try:
-            batch_report = ego_flow.run_batch([row.task for row in pending], concurrency=max(1, concurrency),
+            batch_report = ego_flow.run_batch([row.task for row in pending], concurrency=conc,
                                               project_title=run_dir.name)
         except ego_flow.EgoFlowError as exc:
             batch_error = str(exc)

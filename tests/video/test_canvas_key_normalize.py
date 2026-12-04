@@ -11,6 +11,8 @@ import pytest
 from PIL import Image
 
 from sprite_gen._deps import np
+from sprite_gen.gen import higgsfield_video
+from sprite_gen.video import batch as batch_mod
 from sprite_gen.video import canvas as canvas_mod
 from sprite_gen.video import frames as frames_mod
 
@@ -257,6 +259,93 @@ def test_pad_canvas_composites_transparent_rgba_onto_target_key() -> None:
     ox, oy = rep["offset"]
     assert out.getpixel((ox + 50, oy + 80)) == SUBJECT
     assert out.getpixel((ox + 5, oy + 5)) == MAGENTA
+
+
+@pytest.mark.parametrize("key,fill", [("green", GREEN), ("magenta", MAGENTA)])
+def test_pad_canvas_composites_transparent_rgba_onto_explicit_key(key, fill) -> None:
+    rgba = Image.new("RGBA", SIZE, (*IVORY, 0))
+    rgba.paste((*SUBJECT, 255), SUBJECT_BOX)
+    out, rep = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"), key=key)
+    ox, oy = rep["offset"]
+    assert rep["key"] == key and rep["rekeyed_from"] == "transparent"
+    assert _corners(out) == [fill] * 4
+    assert out.getpixel((ox + 50, oy + 80)) == SUBJECT
+    assert out.getpixel((ox + 5, oy + 5)) == fill
+
+
+@pytest.mark.parametrize("subject,key,fill", [
+    (GREEN, "magenta", MAGENTA),
+    ((0, 220, 230), "magenta", MAGENTA),
+    (MAGENTA, "green", GREEN),
+    ((110, 110, 110), "green", GREEN),
+])
+def test_pad_canvas_auto_avoids_the_subject_colour_on_transparency(subject, key, fill) -> None:
+    rgba = Image.new("RGBA", SIZE, (*GREEN, 0))
+    rgba.paste((*GREEN, 127), (0, 1, SIZE[0], SUBJECT_BOX[1]))
+    rgba.paste((*subject, 255), SUBJECT_BOX)
+    out, rep = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"))
+    ox, oy = rep["offset"]
+    assert rep["key"] == key and rep["rekeyed_from"] == "transparent"
+    assert _corners(out) == [fill] * 4
+    assert out.getpixel((ox + 50, oy + 80)) == subject
+    assert out.getpixel((ox + 5, oy + 100)) == fill
+
+
+def test_pad_canvas_auto_prefers_green_on_a_tie_and_counts_alpha_128() -> None:
+    rgba = Image.new("RGBA", SIZE)
+    rgba.paste((*GREEN, 128), (40, 40, 60, 150))
+    rgba.paste((*MAGENTA, 255), (60, 40, 80, 150))
+    _, tied = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"))
+    assert tied["key"] == "green"
+    rgba.putpixel((60, 40), (*MAGENTA, 127))
+    _, green_majority = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"))
+    assert green_majority["key"] == "magenta"
+
+
+def test_pad_canvas_transparent_white_keeps_the_corner_colour_padding() -> None:
+    rgba = Image.new("RGBA", SIZE, (*IVORY, 0))
+    rgba.paste((*SUBJECT, 255), SUBJECT_BOX)
+    out, rep = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"), key="white")
+    assert rep["key"] is None and rep["key_rgb"] == list(IVORY) and rep["normalized_px"] == 0
+    assert _corners(out) == [IVORY] * 4
+
+
+@pytest.mark.parametrize("key", ["green", "white"])
+def test_pad_canvas_transparent_target_key_takes_precedence(key: str) -> None:
+    rgba = Image.new("RGBA", SIZE, (*IVORY, 0))
+    rgba.paste((*SUBJECT, 255), SUBJECT_BOX)
+    out, rep = canvas_mod.pad_canvas(rgba, canvas_mod.profile_for("jump"), key=key, target_key="magenta")
+    assert rep["key"] == "magenta" and rep["rekeyed_from"] == "transparent"
+    assert _corners(out) == [MAGENTA] * 4
+
+
+@pytest.mark.parametrize("key,alpha,target,fill", [
+    ("magenta", 0, "magenta", MAGENTA),
+    ("white", 0, None, IVORY),
+    ("auto", 255, None, IVORY),
+    ("green", 255, None, IVORY),
+])
+def test_video_set_passes_canvas_key_for_the_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                 key, alpha, target, fill) -> None:
+    rgba = Image.new("RGBA", SIZE, (*IVORY, alpha))
+    rgba.paste((*SUBJECT, 255), SUBJECT_BOX)
+    still = tmp_path / "still.png"
+    rgba.save(still)
+    root = tmp_path / "set"
+    seen_keys = []
+    actual_run_canvas = canvas_mod.run_canvas
+
+    def record_canvas(*args, **kwargs):
+        seen_keys.append(kwargs.get("target_key"))
+        return actual_run_canvas(*args, **kwargs)
+
+    monkeypatch.setenv(higgsfield_video.PROVIDER_ENV, "grok")
+    monkeypatch.setattr(batch_mod.canvas_mod, "run_canvas", record_canvas)
+    monkeypatch.setattr(batch_mod, "run_video_cli", lambda *args, **kwargs: 1)
+    assert batch_mod.main(["--base", f"front={still}", "--states", "jump", "--out-dir", str(root), "--key", key]) == 1
+    assert seen_keys == [target]
+    with Image.open(root / "front-jump" / "canvas.png") as canvas:
+        assert _corners(canvas) == [fill] * 4
 
 
 def test_pad_canvas_bottom_pad_reserves_pure_key_margin_below_still(tmp_path: Path) -> None:

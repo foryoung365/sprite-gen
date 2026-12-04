@@ -351,7 +351,7 @@ def test_video_resume_refuses_flow_request_id(tmp_path, flow_cli):
 
 
 @pytest.mark.parametrize("explicit", [True, False])
-def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch, explicit):
+def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch, capsys, explicit):
     root = tmp_path / "atlas"
     states = {
         "idle": {"frames": 4, "fps": 6, "loop": True, "action": "standing"},
@@ -362,8 +362,14 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
     still(root / "base-source.png")
     calls = []
     fail = {"walk"}
+    conc = 2 if explicit else 1
+    expected_summaries = [
+        f"[gen-set] ego-flow: submitting 2 row(s) via ego-flow batch (concurrency={conc}): idle, walk",
+        f"[gen-set] ego-flow: submitting 1 row(s) via ego-flow batch (concurrency={conc}): walk",
+    ]
 
     def run(tasks, **kwargs):
+        assert expected_summaries[len(calls)] in capsys.readouterr().err.splitlines()
         calls.append((tasks, kwargs))
         reports = []
         for task in reversed(tasks):
@@ -382,7 +388,7 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
         argv += ["--provider", "ego-flow"]
     assert cli.main(argv) == 1
     assert len(calls) == 1 and {task["id"] for task in calls[0][0]} == {"idle", "walk"}
-    assert calls[0][1]["concurrency"] == (2 if explicit else 1) and calls[0][1]["project_title"] == root.name
+    assert calls[0][1]["concurrency"] == conc and calls[0][1]["project_title"] == root.name
     reports = root / "reports" / "gen-set"
     image = root / "raw" / "idle.png"
     with Image.open(image) as decoded:
@@ -401,6 +407,7 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
     assert [task["id"] for task in calls[1][0]] == ["walk"]
     assert cli.main(argv) == 0
     assert len(calls) == 2
+    assert "ego-flow: submitting" not in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -429,7 +436,7 @@ def video_postprocess(monkeypatch):
     return processed
 
 
-def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkeypatch, video_postprocess):
+def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkeypatch, capsys, video_postprocess):
     root = tmp_path / "set"
     first = still(tmp_path / "base.png")
     end = tmp_path / "end.png"
@@ -439,12 +446,18 @@ def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkey
     fail = {"front-idle"}
     canvas_calls = []
     real_canvas = batch.canvas_mod.run_canvas
+    expected_summaries = [
+        "[video-set] ego-flow: submitting 2 clip(s) via ego-flow batch "
+        "(concurrency=2, stagger=0.125s): front-idle, front-attack",
+        "[video-set] ego-flow: submitting 1 clip(s) via ego-flow batch (concurrency=2, stagger=0.125s): front-idle",
+    ]
 
     def canvas(source, out, **kwargs):
         canvas_calls.append(out.parent.name)
         return real_canvas(source, out, **kwargs)
 
     def run(tasks, **kwargs):
+        assert expected_summaries[len(calls)] in capsys.readouterr().err.splitlines()
         calls.append((tasks, kwargs))
         reports = []
         for task in reversed(tasks):
@@ -488,6 +501,7 @@ def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkey
     assert reused["clip"]["reused"] and reused["ok"]
     assert canvas_calls.count("front-attack") == 1
     assert cli.main(argv) == 0 and len(calls) == 2
+    assert "ego-flow: submitting" not in capsys.readouterr().err
 
 
 def test_video_set_preparation_failure_is_isolated(tmp_path, monkeypatch, video_postprocess):

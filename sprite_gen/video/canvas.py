@@ -255,6 +255,16 @@ def _transparent_corners(image: Image.Image) -> bool:
     return all(rgba.getpixel(p)[3] == 0 for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)))
 
 
+def _pick_transparent_key(image: Image.Image) -> str:
+    """Choose the key with fewer similarly coloured subject pixels, preferring green on ties."""
+    rgba = np.asarray(image.convert("RGBA"), dtype=np.int16)
+    red, green, blue = rgba[rgba[..., 3] >= 128, :3].T
+    # Allow blue alongside green so cyan details favour a magenta background too.
+    green_hits = np.count_nonzero((green - red >= 64) & (green + 32 >= blue))
+    magenta_hits = np.count_nonzero(np.minimum(red, blue) - green >= 64)
+    return "magenta" if green_hits > magenta_hits else "green"
+
+
 def _composite_on_key(image: Image.Image, target_kind: str) -> tuple[Image.Image, dict[str, Any]]:
     """Composite a transparent RGBA still directly onto the exact `target_kind` chroma fill."""
     fill = KEY_TARGETS[target_kind]
@@ -385,11 +395,14 @@ def pad_canvas(
         raise SystemExit(f"video-canvas: unknown --target-key {target_key!r}; expected one of {', '.join(TARGET_KEYS)}")
     if not (0.0 <= bottom_pad <= BOTTOM_PAD_MAX):
         raise SystemExit(f"video-canvas: --bottom-pad must be in [0, {BOTTOM_PAD_MAX}], got {bottom_pad!r}")
-    if target_key is not None and _transparent_corners(image):
-        src, key_report = _composite_on_key(image, target_key)
-        fill = KEY_TARGETS[target_key]
+    kind: str | None
+    if (target_key is not None or key in ("auto", *TARGET_KEYS)) and _transparent_corners(image):
+        kind = target_key or key
+        if kind == "auto":
+            kind = _pick_transparent_key(image)
+        src, key_report = _composite_on_key(image, kind)
+        fill = KEY_TARGETS[kind]
         corner = fill
-        kind: str | None = target_key
     else:
         corner = corner_key(image, key)
         kind = resolve_key(corner, key)

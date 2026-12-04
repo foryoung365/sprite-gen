@@ -130,9 +130,9 @@ def test_tool_defaults_to_record_only(monkeypatch, tmp_path):
     assert seen[0]["facing_fix"] == "none"
 
 
-def test_magi2_batch_auto_routes_magenta_canvas_bottom_pad_and_frames_key(tmp_path, monkeypatch):
-    """Pinned Higgsfield items routed to magi_2 automatically rekey canvas to magenta with bottom_pad=0.14
-    and pass key='magenta' to video-frames, while threading --action-retime to video-loop."""
+@pytest.mark.parametrize("key,target", [("auto", "magenta"), ("green", "green")])
+def test_magi2_batch_routes_canvas_key_bottom_pad_and_frames_key(tmp_path, monkeypatch, key, target):
+    """MAGI-2 defaults to magenta and keeps the bottom margin with an explicit key."""
     from PIL import Image, ImageDraw
     from sprite_gen.gen import higgsfield_video
 
@@ -175,15 +175,16 @@ def test_magi2_batch_auto_routes_magenta_canvas_bottom_pad_and_frames_key(tmp_pa
 
     res = batch.run_set(
         bases={"side": green_still}, states=["attack"], root=tmp_path / "set", character=None, duration=None,
-        resolution="720p", key="green", concurrency=1, force=False, gap=0.0, facing="left",
+        resolution="720p", key=key, concurrency=1, force=False, gap=0.0, facing="left",
         video_runner=fake_video, action_retime="punch",
     )
     assert res["ok"] == 1
     canvas_rep = json.loads((tmp_path / "set" / "side-attack" / "canvas.report.json").read_text())
-    assert canvas_rep["key"] == "magenta"
-    assert canvas_rep["rekeyed_from"] == "green"
+    assert canvas_rep["key"] == target
+    if key == "auto":
+        assert canvas_rep["rekeyed_from"] == "green"
     assert canvas_rep["bottom_pad"] == batch.MAGI2_BOTTOM_PAD
-    assert seen_frames[0]["key"] == "magenta"
+    assert seen_frames[0]["key"] == target
     assert seen_loop[0]["action_retime"] == "punch"
     assert res["items"][0]["loop"]["action_retime"]["applied"] is True
     assert res["items"][0]["loop"]["action_retime"]["mode"] == "punch"
@@ -206,6 +207,28 @@ def test_uses_magi2_respects_provider_and_model_env(monkeypatch):
 
     monkeypatch.setenv(higgsfield_video.PROVIDER_ENV, "grok")
     assert batch.uses_magi2(pins=True) is False
+
+
+def test_video_set_passes_legless_body_plan_to_loop(tmp_path, offline, monkeypatch):
+    seen = []
+    fake_loop = batch.loop_mod.run_loop
+
+    def loop(*args, **kwargs):
+        seen.append(kwargs["body_plan"])
+        return fake_loop(*args, **kwargs)
+
+    def video(cmd, log):
+        Path(cmd[cmd.index("--out") + 1]).write_bytes(b"test-video")
+        Path(cmd[cmd.index("--report") + 1]).write_text("{}")
+        return 0
+
+    monkeypatch.setattr(batch, "run_logged", video)
+    monkeypatch.setattr(batch.loop_mod, "run_loop", loop)
+    assert batch.main([
+        "--base", f"front={FIXTURE}", "--states", "death", "--body-plan", "legless",
+        "--out-dir", str(tmp_path),
+    ]) == 0
+    assert seen == [[batch.Body("legless")]]
 
 
 def test_batch_threads_fix_clauses_hit_stop_and_color_lock(tmp_path, offline, monkeypatch):

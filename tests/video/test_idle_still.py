@@ -64,10 +64,41 @@ def test_the_cli_takes_pinned() -> None:
     assert parser.parse_args(["--frames-dir", "k", "--out-dir", "o", "--fps", "24", "--cycle", "pinned"]).cycle == "pinned"
 
 
+@pytest.mark.parametrize(("cycle_mode", "state"), [("pinned", "idle"), ("once-return", "punch")])
+def test_cli_pin_tolerance_replaces_the_default_limit(tmp_path, cycle_mode, state):
+    keyed = _still_frames(tmp_path, n=12)
+    with Image.open(keyed / "frame-0000.png") as first:
+        last = np.array(first)
+    last[20:88, 24:39, 0] += 32
+    Image.fromarray(last).save(keyed / "frame-0011.png")
+    out = tmp_path / "out"
+    args = ["--frames-dir", str(keyed), "--out-dir", str(out), "--state", state, "--cycle", cycle_mode,
+            "--repair", "off", "--wrap-blend", "off", "--fill-held", "off"]
+    report = out / "loop.loop.report.json"
+
+    assert loop_mod.main(args) == 0
+    default = json.loads(report.read_text())["cycle"]
+    assert default["pin_error"] == pytest.approx(0.0052, abs=0.00001)
+    assert default["pin_tolerance"] == 0.010
+
+    with pytest.raises(SystemExit, match="does not end on its first frame"):
+        loop_mod.main([*args, "--pin-tolerance", "0"])
+    assert json.loads(report.read_text())["cycle"]["pin_tolerance"] == 0
+
+    assert loop_mod.main([*args, "--pin-tolerance", "0.006"]) == 0
+    assert json.loads(report.read_text())["cycle"]["pin_tolerance"] == 0.006
+
+
+@pytest.mark.parametrize("value", ["-0.001", "nan", "inf", "-inf"])
+def test_cli_rejects_invalid_pin_tolerances(value):
+    with pytest.raises(SystemExit, match="--pin-tolerance"):
+        loop_mod.main(["--frames-dir", "k", "--out-dir", "o", "--cycle", "pinned", f"--pin-tolerance={value}"])
+
+
 def test_video_set_pins_idle_and_cuts_it_whole(tmp_path: Path, monkeypatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake_canvas(base, out, *, state, shape, facing, headroom, lead, report_path, fit="state", view=None):
+    def fake_canvas(base, out, *, state, shape, facing, headroom, lead, report_path, fit="state", view=None, target_key=None):
         Image.new("RGB", (32, 32), (0, 255, 0)).save(out)
         return {"fit": fit, "shape": "square", "canvas": [32, 32], "offset": [0, 0]}
 

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from conftest import as_pinned
-from sprite_gen.video import loop, batch, canvas, clip_prompt
+from sprite_gen.video import loop, batch, canvas, clip_prompt, nonloop
 
 
 def keyed(root, *, unsettled=False, clipped=False, count=90):
@@ -151,6 +151,55 @@ def test_a_recolored_upright_endpoint_is_not_a_collapse(tmp_path):
         upright.save(files / f"{k:04d}.png")
     with pytest.raises(SystemExit, match="lowered"):
         cut(tmp_path)
+
+
+@pytest.mark.parametrize("state", ["death", "fall"])
+def test_legless_ground_pose_can_change_geometry_without_lowering(state):
+    boxes = [(20, 20, 60, 60), (16, 20, 64, 60), (16, 20, 64, 60)]
+    with pytest.raises(ValueError, match="lowered ground pose"):
+        nonloop.terminal_pose(boxes, count=2, state=state)
+    pose = nonloop.terminal_pose(boxes, count=2, state=state, legless=True)
+    assert pose["profile"] == "changed" and pose["height_ratio"] == 1.0
+
+
+def test_legless_ground_pose_still_rejects_an_unchanged_drawing():
+    frame = Image.new("RGBA", (96, 96))
+    ImageDraw.Draw(frame).ellipse((18, 22, 78, 72), fill=(50, 90, 120, 255))
+    judge = nonloop.end_pose("death", [frame] * 5, loop._small_features, legless=True)
+    with pytest.raises(ValueError, match="starting pose: its drawing"):
+        judge(1, 4, 1.0)
+
+
+@pytest.mark.parametrize(("bodies", "moves", "refusal"), [
+    ([], True, "starting pose"),
+    (["slime=legless", "horse=quadruped"], True, "starting pose"),
+    (["slime=legless", "snake=legless"], True, None),
+    (["legless"], False, "performed action"),
+])
+def test_cli_legless_ground_pose_reads_a_changed_drawing_inside_the_same_box(tmp_path, bodies, moves, refusal):
+    frames = tmp_path / "keyed"
+    frames.mkdir()
+    bounds = (18, 22, 78, 72)
+    for k in range(18):
+        frame = Image.new("RGBA", (96, 96))
+        draw = ImageDraw.Draw(frame)
+        draw.ellipse(bounds, fill=(50, 90, 120, 255))
+        move = min(k, 8) * 3 if moves else 0
+        draw.ellipse((29, 26 + move, 66, 46 + move), fill=(240, 200, 170, 255))
+        assert nonloop.body_box(frame) == (18, 22, 79, 73)
+        frame.save(frames / f"{k:04d}.png")
+    out = tmp_path / "out"
+    args = ["--frames-dir", str(frames), "--out-dir", str(out), "--state", "death", "--fill-held", "off"]
+    for body in bodies:
+        args.extend(("--body-plan", body))
+
+    if refusal is not None:
+        with pytest.raises(SystemExit, match=refusal):
+            loop.main(args)
+        return
+    assert loop.main(args) == 0
+    pose = json.loads((out / "loop.loop.report.json").read_text())["cycle"]["terminal"]["pose"]
+    assert pose["profile"] == "drawing" and pose["departure"] > pose["departure_min"]
 
 
 def test_batch_sends_terminal_pin_and_does_not_reuse_a_changed_pin(tmp_path, monkeypatch):

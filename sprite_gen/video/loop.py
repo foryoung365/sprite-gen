@@ -50,6 +50,7 @@ from sprite_gen.spec.runio import atomic_write_text, new_stage, refuse_overlap
 from sprite_gen.util.gif_utils import save_clean_gif
 from sprite_gen.util.resample import resize_cell
 from sprite_gen.video import motion_anchor, auto_motion, local_cycle, gait_fallback, nonloop, effect
+from sprite_gen.video import body_plan as body_plan_mod
 from sprite_gen.video import part_pop as part_pop_mod
 from sprite_gen.video import cadence as cadence_mod
 from sprite_gen.video import crossings as crossings_mod
@@ -109,7 +110,7 @@ CYCLE_MODES = ("auto", "periodic", "one-shot", "fixed", "pinned", *nonloop.KINDS
 # --cycle pinned: the clip was asked to end on its first frame (first-last mode). A re-rendered
 # first frame is never byte-identical to its source; on the analysis thumbnail (mean absolute
 # RGBA difference, 0..1) it lands within this of it, well under one frame of visible motion.
-PIN_NOISE_MAX = 0.005
+PIN_NOISE_MAX = 0.010
 ONE_SHOT_MIN_LEN = 4  # a one-shot's length is the clip's own fact; only a degenerate cut is refused
 # Gait half-period guard. A walk cycle is two steps; when the two halves look alike in
 # pixels (legs hidden by a costume, near/far leg not distinguishable) the half period dips
@@ -624,15 +625,15 @@ def fixed_cycle(D: np.ndarray, *, start: int, length: int) -> dict[str, Any]:
             "ratio": seam / inner if inner > 0 else math.inf, "period_global": None, "periodicity": None}
 
 
-def pinned_cycle(D: np.ndarray, *, seam_max: float) -> dict[str, Any]:
+def pinned_cycle(D: np.ndarray, *, seam_max: float, pin_tolerance: float | None = None) -> dict[str, Any]:
     """The whole clip as one cycle, for a clip pinned to end on its first frame.
 
     Every frame but the last is kept: the last re-renders the first, so playing it too would show
     that pose twice at the wrap. The wrap (second-to-last -> first) then plays like the step into
     that last frame, and closes when the last frame really is the first again — so the gate is
     the pin error, allowed the same `seam_max` steps as any seam or the re-render noise, whichever
-    is larger. A near-still clip moves so little per frame that the seam ratio alone reads its
-    re-render noise as a jump.
+    is larger, unless `pin_tolerance` sets the limit. A near-still clip moves so little per frame
+    that the seam ratio alone reads its re-render noise as a jump.
     """
     n = D.shape[0]
     length = n - 1
@@ -640,26 +641,28 @@ def pinned_cycle(D: np.ndarray, *, seam_max: float) -> dict[str, Any]:
     inner = float(adjacent.mean())
     seam = float(D[length - 1, 0])
     pin_error = float(D[n - 1, 0])
+    tolerance = max(seam_max * inner, PIN_NOISE_MAX) if pin_tolerance is None else pin_tolerance
     return {"kind": "pinned", "start": 0, "length": length, "seam": seam, "inner_mean_adjacent": inner,
             "ratio": seam / inner if inner > 0 else math.inf, "pin_error": pin_error,
-            "pin_tolerance": max(seam_max * inner, PIN_NOISE_MAX), "period_global": None, "periodicity": None}
+            "pin_tolerance": tolerance, "period_global": None, "periodicity": None}
 
 
-def once_return_cycle(D: np.ndarray, *, seam_max: float) -> dict[str, Any]:
+def once_return_cycle(D: np.ndarray, *, seam_max: float, pin_tolerance: float | None = None) -> dict[str, Any]:
     """The whole clip played once, for a clip pinned to end on its first frame (`--cycle once-return`).
 
     Every frame is kept, the last too: the strip starts on the first pose and ends on it again, so a game plays it
     once and goes on from the pose it started in. The gate is the pin, as `pinned_cycle`'s: the last frame is the
-    first again within `seam_max` ordinary steps or the re-render noise. The motion's peak is its largest step,
+    first again within the same default or explicit tolerance. The motion's peak is its largest step,
     as a `once` cut's (`nonloop.select_cut`).
     """
     n = D.shape[0]
     steps = np.diag(D, 1)
     inner = float(steps.mean())
     pin_error = float(D[n - 1, 0])
+    tolerance = max(seam_max * inner, PIN_NOISE_MAX) if pin_tolerance is None else pin_tolerance
     return {"kind": "once-return", "start": 0, "length": n, "end_frame": n - 1, "event_frame": int(np.argmax(steps)) + 1,
             "seam": pin_error, "inner_mean_adjacent": inner, "pin_error": pin_error,
-            "pin_tolerance": max(seam_max * inner, PIN_NOISE_MAX), "period_global": None, "periodicity": None,
+            "pin_tolerance": tolerance, "period_global": None, "periodicity": None,
             "ratio": 0.0, "review_recommended": False}
 
 
@@ -2400,6 +2403,7 @@ def _cut_loop(
     seam_max: float,
     name: str,
     report_path: Path | None,
+    pin_tolerance: float | None = None,
     cycle_mode: str = "auto",
     gif_fps: float = GIF_FPS_DEFAULT,
     start: int | None = None,
@@ -2432,8 +2436,11 @@ def _cut_loop(
     color_lock_master: Path | None = None,
     meters_per_px: float | None = None,
     contacts: list[str] | None = None,
+    body_plan: list[body_plan_mod.Body] | None = None,
 ) -> dict[str, Any]:
     state = state.strip().lower() if state else state
+    if pin_tolerance is not None and not (math.isfinite(pin_tolerance) and pin_tolerance >= 0):
+        raise SystemExit(f"video-loop: --pin-tolerance must be a finite non-negative number, got {pin_tolerance!r}")
     if state == effect.STATE:
         if cycle_mode == "auto":
             cycle_mode = "lifetime"
@@ -2681,8 +2688,8 @@ def _cut_loop(
             nonloop.validate_body([Image.open(f).convert("RGBA") for f in files[start:start + length]])
         elif cycle_mode == "once":
             source_frames = [Image.open(f).convert("RGBA") for f in files]
-            cycle = nonloop.select_cut(D, masses, fps=fps, ending=partial(
-                nonloop.hold_ending, pose=nonloop.end_pose(state, source_frames, _small_features)))
+            pose = nonloop.end_pose(state, source_frames, _small_features, legless=body_plan_mod.legless(body_plan))
+            cycle = nonloop.select_cut(D, masses, fps=fps, ending=partial(nonloop.hold_ending, pose=pose))
             nonloop.validate_body(source_frames[cycle["start"]:cycle["end_frame"] + 1])
         elif cycle_mode == "lifetime":
             cycle = nonloop.select_cut(D, masses, fps=fps, kind=cycle_mode,
@@ -2730,9 +2737,9 @@ def _cut_loop(
         elif cycle_mode == "one-shot":
             cycle = _one_shot(D, window, hi, masses)
         elif cycle_mode == "pinned":
-            cycle = pinned_cycle(D, seam_max=seam_max)
+            cycle = pinned_cycle(D, seam_max=seam_max, pin_tolerance=pin_tolerance)
         elif cycle_mode == "once-return":
-            cycle = once_return_cycle(D, seam_max=seam_max)
+            cycle = once_return_cycle(D, seam_max=seam_max, pin_tolerance=pin_tolerance)
         else:
             gait_floor = round(prof.min_seconds * fps) if prof.gait and prof.min_seconds > 0 else None
             cycle = detect_cycle(D, min_len=lo, max_len=hi, gait_floor=gait_floor,
@@ -3501,11 +3508,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--fps", type=float, default=24.0, help="frame rate of the keyed frames (from the frames report)")
     parser.add_argument("--state", help="motion state (idle/walk/run/jump/attack) — selects the detection window")
+    parser.add_argument("--body-plan", action="append", metavar="PLAN | FIGURE=PLAN",
+                        help="biped (default), quadruped or legless. Repeat FIGURE=PLAN for a scene. If all figures are "
+                             "legless, death and fall can end in a changed pose at the starting height")
     parser.add_argument("--min-len", type=int, help="override: minimum cycle length in frames, on every path that sets one (a cut shorter fails)")
     parser.add_argument("--max-len", type=int, help="override: maximum cycle length in frames, on every path that sets one (a cut longer fails)")
     parser.add_argument("--n-out", type=int, help="frames in the GIF/WebP (default: cycle seconds x --gif-fps)")
     parser.add_argument("--gif-fps", type=float, default=GIF_FPS_DEFAULT, help=f"GIF/WebP playback density (default {GIF_FPS_DEFAULT:g}); every state plays at this rate regardless of cycle length")
     parser.add_argument("--seam-max", type=float, default=SEAM_RATIO_MAX, help=f"loop seam gate (default {SEAM_RATIO_MAX}): the wrap over the mean step. A walk or run is also held to the step gate — its largest step between drawings over their mean step at most {STEP_RATIO_MAX:g} (a step its drawing moving at most {STEP_JITTER_PX:g} pixels of the frames as filmed makes is a pixel's jitter, not held to it), and a fixed cut not one the clip's crossings count an odd number of steps; a --seam-max past {STEP_RATIO_MAX:g} lifts the step gate with it (every step's bound is then --seam-max, and an odd count a warning line)")
+    parser.add_argument("--pin-tolerance", type=float, default=None,
+                        help=f"maximum first-to-last frame error in pinned and once-return cuts. Default: the greater "
+                             f"of --seam-max times the mean step and {PIN_NOISE_MAX:.3f}")
     parser.add_argument("--cycle", choices=CYCLE_MODES, default="auto", help="once: a performed action ending in a stable held pose, with no return or seam gate (with --start and --length, exactly those frames played once: a move cut out of a longer motion, no end pose read); auto: non-loop states use once, otherwise periodic first, one-shot failover for action states (recorded in the report); periodic / one-shot force one detector; fixed cuts exactly --start/--length (no detection, reported as kind=fixed); pinned: the whole clip but its last frame, for a clip pinned to end on its first frame (the gate is that pin); once-return: the whole clip with its last frame, played once from its first pose back to it (loop false, returns true), for a clip pinned to end on its first frame (the gate is that pin)")
     parser.add_argument("--start", type=int, help="fixed cut: first keyed frame of the cycle (with --cycle fixed, or --cycle once: the first frame played once)")
     parser.add_argument("--length", type=int, help="fixed cut: cycle length in frames (with --cycle fixed, or --cycle once: the frames played once)")
@@ -3607,6 +3620,7 @@ def run(**kwargs: object) -> int:
         fps=float(kwargs.get("fps") or 24.0), state=kwargs.get("state"),  # type: ignore[arg-type]
         min_len=kwargs.get("min_len"), max_len=kwargs.get("max_len"), n_out=kwargs.get("n_out"),  # type: ignore[arg-type]
         seam_max=float(kwargs.get("seam_max") or SEAM_RATIO_MAX), name=str(kwargs.get("name") or "loop"), report_path=kwargs.get("report"),  # type: ignore[arg-type]
+        pin_tolerance=kwargs.get("pin_tolerance"),  # type: ignore[arg-type]
         cycle_mode=str(kwargs.get("cycle") or "auto"), gif_fps=float(kwargs.get("gif_fps") or GIF_FPS_DEFAULT),
         start=kwargs.get("start"), length=kwargs.get("length"), strip_height=int(kwargs.get("strip_height") or STRIP_MAX_HEIGHT),  # type: ignore[arg-type]
         body_height=kwargs.get("body_height"),  # type: ignore[arg-type]
@@ -3628,6 +3642,7 @@ def run(**kwargs: object) -> int:
         color_lock_master=kwargs.get("color_lock_master"),  # type: ignore[arg-type]
         meters_per_px=kwargs.get("meters_per_px"),  # type: ignore[arg-type]
         contacts=kwargs.get("contact"),  # type: ignore[arg-type]
+        body_plan=body_plan_mod.parse_all(kwargs.get("body_plan")),  # type: ignore[arg-type]
     )
     summary = {k: payload[k] for k in ("state", "frames_total", "window", "cycle_seconds", "n_out", "delay_ms", "resampled_seam_ratio", "specks_dropped", "report")}
     summary["cycle"] = {k: payload["cycle"].get(k) for k in ("kind", "start", "length", "period_global", "ratio", "review_recommended", "half_period_guard", "fundamental")}

@@ -100,16 +100,28 @@ def given_ending(D: np.ndarray, masses: np.ndarray, fps: float, *, start: int, l
     return start, start + length - 1, {"kind": "given", "start": start, "length": length}
 
 
-def end_pose(state: str | None, frames: list[Image.Image], features: Callable[[Image.Image], np.ndarray]) -> EndPose:
+def end_pose(state: str | None, frames: list[Image.Image], features: Callable[[Image.Image], np.ndarray], *,
+             legless: bool = False) -> EndPose:
     """The one judge of the pose a once cut ends on. A named terminal state (`STATES`) ends in its own body geometry
     (`terminal_pose`): lowered for `death` and `fall`, changed for the rest. Any other motion played once — a once-hold
     the request chose, `video-loop --cycle once` on a jump or on a word of your own — ends in a drawing other than its
     first (`drawing_pose`), whatever its body box does. `features` is the distance matrix's feature function, so a
-    drawing's distance is on the scale of the subject mass."""
+    drawing's distance is on the scale of the subject mass. A legless ground state may change its geometry or its
+    drawing without lowering its body."""
     boxes = [body_box(frame) for frame in frames]
-    if state in STATES:
-        return lambda first, end, mass: terminal_pose(boxes[:end + 1], count=end - first + 1, state=state)
-    return drawing_pose(frames, boxes, features)
+    if state not in STATES:
+        return drawing_pose(frames, boxes, features)
+    fallback = drawing_pose(frames, boxes, features) if legless and state in GROUND_STATES else None
+
+    def judge(first: int, end: int, mass: float) -> dict[str, Any]:
+        try:
+            return terminal_pose(boxes[:end + 1], count=end - first + 1, state=state, legless=legless)
+        except ValueError:
+            if fallback is None:
+                raise
+            return fallback(first, end, mass)
+
+    return judge
 
 
 def drawing_pose(frames: list[Image.Image], boxes: list[Box | None],
@@ -145,7 +157,7 @@ def drawing_pose(frames: list[Image.Image], boxes: list[Box | None],
     return judge
 
 
-def terminal_pose(boxes: list[Box | None], *, count: int, state: str | None) -> dict[str, Any]:
+def terminal_pose(boxes: list[Box | None], *, count: int, state: str | None, legless: bool = False) -> dict[str, Any]:
     """A named terminal state's end pose (`end_pose`): compare body geometry, independent of color noise and horizontal
     drift."""
     first = boxes[0]
@@ -163,12 +175,13 @@ def terminal_pose(boxes: list[Box | None], *, count: int, state: str | None) -> 
             and abs(aspect_ratio - 1) <= POSE_SHAPE_TOLERANCE
             and floor_shift <= POSE_FLOOR_TOLERANCE):
         raise ValueError("once ends in the starting pose: body height, aspect and floor position have returned")
-    if state in GROUND_STATES and height_ratio > GROUND_HEIGHT_MAX:
+    ground = state in GROUND_STATES and not legless
+    if ground and height_ratio > GROUND_HEIGHT_MAX:
         raise ValueError(f"once: {state} needs a lowered ground pose; end/start body height {height_ratio:.3f} exceeds {GROUND_HEIGHT_MAX}")
-    return {"profile": "ground" if state in GROUND_STATES else "changed",
+    return {"profile": "ground" if ground else "changed",
             "height_ratio": height_ratio, "aspect_ratio": aspect_ratio, "floor_shift": floor_shift,
             "shape_tolerance": POSE_SHAPE_TOLERANCE, "floor_tolerance": POSE_FLOOR_TOLERANCE,
-            **({"height_max": GROUND_HEIGHT_MAX} if state in GROUND_STATES else {})}
+            **({"height_max": GROUND_HEIGHT_MAX} if ground else {})}
 
 
 Ending = Callable[[np.ndarray, np.ndarray, float], tuple[int, int, dict[str, Any]]]
