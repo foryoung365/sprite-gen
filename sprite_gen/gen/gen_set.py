@@ -37,6 +37,7 @@ from typing import Any, Callable
 
 from sprite_gen import gen as gen_mod
 from sprite_gen.curate import anchor as anchor_mod
+from sprite_gen.gen import ego_flow
 from sprite_gen.gen.base import (
     PROVIDER_EGO_FLOW, GenRequest, GenResult, ask_codex_unavailable, child_asked, codex_unavailable_question,
     publish_png, run_logged,
@@ -243,7 +244,7 @@ def _ego_flow_source(provider: str | None) -> str | None:
 
 def _run_ego_flow_stage(run_dir: Path, request: dict[str, Any], states: list[str], *, model: str | None,
                         concurrency: int, force: bool, resolved_from: str) -> list[dict[str, Any]]:
-    from sprite_gen.gen import ego_flow, ego_flow_provider
+    from sprite_gen.gen import ego_flow_provider
 
     batch_dir = run_dir / REPORT_DIR / "gen-set" / ".ego-flow-batch"
     results: list[dict[str, Any]] = []
@@ -418,7 +419,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--provider", choices=gen_mod.PROVIDERS, help="honoured verbatim (openai bills per call); default "
                         "resolves like `gen`: env > codex, and a codex that cannot run asks or runs what was chosen for that")
     parser.add_argument("--model")
-    parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help=f"rows generated at once (default {DEFAULT_CONCURRENCY})")
+    parser.add_argument("--concurrency", type=int, default=None,
+                        help=f"rows generated at once (default {ego_flow.DEFAULT_CONCURRENCY} for ego-flow, "
+                             f"{DEFAULT_CONCURRENCY} for other providers)")
     parser.add_argument("--force", action="store_true", help="regenerate rows that already exist")
 
 
@@ -426,8 +429,9 @@ def run(**kwargs: object) -> int:
     states = [s.strip() for s in str(kwargs.get("states") or "").split(",") if s.strip()] or None
     provider = kwargs.get("provider")
     concurrency = kwargs.get("concurrency")
-    if concurrency is None or (concurrency == 0 and not _wants_ego_flow(provider)):  # type: ignore[arg-type]
-        concurrency = DEFAULT_CONCURRENCY
+    flow = _wants_ego_flow(provider)  # type: ignore[arg-type]
+    if concurrency is None or (concurrency == 0 and not flow):
+        concurrency = ego_flow.DEFAULT_CONCURRENCY if flow else DEFAULT_CONCURRENCY
     payload = run_set(
         run_dir=Path(str(kwargs["run_dir"])), states=states,
         provider=provider, model=kwargs.get("model"),  # type: ignore[arg-type]

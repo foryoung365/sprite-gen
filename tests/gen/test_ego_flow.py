@@ -253,6 +253,16 @@ def test_transport_batch_returns_partial_report(tmp_path, monkeypatch, with_proj
     assert len(calls) == 1 and not Path(calls[0][2]).exists()
 
 
+def test_transport_batch_uses_default_pacing(tmp_path):
+    def run(command, **kwargs):
+        assert option(command, "--concurrency") == "2"
+        assert option(command, "--stagger-ms") == "10000"
+        return completed(command, jobs=[job()])
+
+    report = ego_flow.run_batch([{"id": "one", "out": tmp_path / "out.img"}], run=run)
+    assert report["jobs"][0]["status"] == "done"
+
+
 @pytest.mark.parametrize("response,reason", [
     ({"code": 2, "authRequired": True}, "ego-lite"),
     ({"code": 1, "error": {"message": "global stop"}}, "global stop"),
@@ -350,8 +360,14 @@ def test_video_resume_refuses_flow_request_id(tmp_path, flow_cli):
     assert flow_cli == []
 
 
-@pytest.mark.parametrize("explicit", [True, False])
-def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch, capsys, explicit):
+@pytest.mark.parametrize("explicit,concurrency_args,conc", [
+    pytest.param(True, (), 2, id="default-pacing"),
+    pytest.param(True, ("--concurrency", "3"), 3, id="explicit-concurrency"),
+    pytest.param(False, ("--concurrency", "0"), 1, id="configured-provider-serial"),
+])
+def test_gen_set_batches_stage_and_reuses_successful_rows(
+    tmp_path, monkeypatch, capsys, explicit, concurrency_args, conc,
+):
     root = tmp_path / "atlas"
     states = {
         "idle": {"frames": 4, "fps": 6, "loop": True, "action": "standing"},
@@ -362,15 +378,19 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
     still(root / "base-source.png")
     calls = []
     fail = {"walk"}
-    conc = 2 if explicit else 1
     expected_summaries = [
         f"[gen-set] ego-flow: submitting 2 row(s) via ego-flow batch (concurrency={conc}): idle, walk",
         f"[gen-set] ego-flow: submitting 1 row(s) via ego-flow batch (concurrency={conc}): walk",
     ]
 
-    def run(tasks, **kwargs):
+    def run(command, **kwargs):
         assert expected_summaries[len(calls)] in capsys.readouterr().err.splitlines()
-        calls.append((tasks, kwargs))
+        assert option(command, "--concurrency") == str(conc)
+        assert option(command, "--stagger-ms") == "10000"
+        manifest = json.loads(Path(option(command, "batch")).read_text(encoding="utf-8"))
+        assert manifest["projectTitle"] == root.name
+        tasks = manifest["tasks"]
+        calls.append(tasks)
         reports = []
         for task in reversed(tasks):
             assert task["type"] == "image" and task["model"] == "nano-2.1"
@@ -378,17 +398,16 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
             Path(task["out"]).write_bytes(still())
             error = "synthetic row refusal" if task["id"] in fail else None
             reports.append(job(task["id"], error=error))
-        return {"projectId": PROJECT, "spaceId": 19, "jobs": reports}
+        return completed(command, jobs=reports, code=int(bool(fail)))
 
-    monkeypatch.setattr(ego_flow, "run_batch", run)
+    monkeypatch.setattr(ego_flow.subprocess, "run", run)
     if not explicit:
         monkeypatch.setenv(gen.DEFAULT_PROVIDER_ENV, "ego-flow")
-    argv = ["gen-set", "--run-dir", str(root), "--concurrency", "2" if explicit else "0"]
+    argv = ["gen-set", "--run-dir", str(root), *concurrency_args]
     if explicit:
         argv += ["--provider", "ego-flow"]
     assert cli.main(argv) == 1
-    assert len(calls) == 1 and {task["id"] for task in calls[0][0]} == {"idle", "walk"}
-    assert calls[0][1]["concurrency"] == conc and calls[0][1]["project_title"] == root.name
+    assert len(calls) == 1 and {task["id"] for task in calls[0]} == {"idle", "walk"}
     reports = root / "reports" / "gen-set"
     image = root / "raw" / "idle.png"
     with Image.open(image) as decoded:
@@ -404,7 +423,7 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(tmp_path, monkeypatch,
     assert not (reports / ".ego-flow-batch").exists()
     fail.clear()
     assert cli.main(argv) == 0
-    assert [task["id"] for task in calls[1][0]] == ["walk"]
+    assert [task["id"] for task in calls[1]] == ["walk"]
     assert cli.main(argv) == 0
     assert len(calls) == 2
     assert "ego-flow: submitting" not in capsys.readouterr().err
@@ -436,7 +455,13 @@ def video_postprocess(monkeypatch):
     return processed
 
 
-def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkeypatch, capsys, video_postprocess):
+@pytest.mark.parametrize("pacing_args,conc,stagger_ms", [
+    pytest.param((), 2, 10000, id="default-pacing"),
+    pytest.param(("--concurrency", "3", "--start-gap", "0.125"), 3, 125, id="explicit-pacing"),
+])
+def test_video_set_batches_clips_and_retries_only_missing_items(
+    tmp_path, monkeypatch, capsys, video_postprocess, pacing_args, conc, stagger_ms,
+):
     root = tmp_path / "set"
     first = still(tmp_path / "base.png")
     end = tmp_path / "end.png"
@@ -446,36 +471,41 @@ def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkey
     fail = {"front-idle"}
     canvas_calls = []
     real_canvas = batch.canvas_mod.run_canvas
+    pacing = f"concurrency={conc}, stagger={stagger_ms / 1000:g}s"
     expected_summaries = [
         "[video-set] ego-flow: submitting 2 clip(s) via ego-flow batch "
-        "(concurrency=2, stagger=0.125s): front-idle, front-attack",
-        "[video-set] ego-flow: submitting 1 clip(s) via ego-flow batch (concurrency=2, stagger=0.125s): front-idle",
+        f"({pacing}): front-idle, front-attack",
+        f"[video-set] ego-flow: submitting 1 clip(s) via ego-flow batch ({pacing}): front-idle",
     ]
 
     def canvas(source, out, **kwargs):
         canvas_calls.append(out.parent.name)
         return real_canvas(source, out, **kwargs)
 
-    def run(tasks, **kwargs):
+    def run(command, **kwargs):
         assert expected_summaries[len(calls)] in capsys.readouterr().err.splitlines()
-        calls.append((tasks, kwargs))
+        assert option(command, "--concurrency") == str(conc)
+        assert option(command, "--stagger-ms") == str(stagger_ms)
+        manifest = json.loads(Path(option(command, "batch")).read_text(encoding="utf-8"))
+        assert manifest["projectTitle"] == root.name
+        tasks = manifest["tasks"]
+        calls.append(tasks)
         reports = []
         for task in reversed(tasks):
             assert task["type"] == "video" and Path(task["startFrame"]).is_file()
             Path(task["out"]).write_bytes(MP4)
             error = "synthetic clip refusal" if task["id"] in fail else None
             reports.append(job(task["id"], model="omni-1.2", error=error))
-        return {"projectId": PROJECT, "spaceId": 19, "jobs": reports}
+        return completed(command, jobs=reports, code=int(bool(fail)))
 
     monkeypatch.setattr(batch.canvas_mod, "run_canvas", canvas)
-    monkeypatch.setattr(ego_flow, "run_batch", run)
+    monkeypatch.setattr(ego_flow.subprocess, "run", run)
     argv = ["video-set", "--provider", "ego-flow", "--base", f"front={first}", "--states", "idle,attack",
-            "--out-dir", str(root), "--concurrency", "2", "--start-gap", "0.125", "--key", "green",
+            "--out-dir", str(root), *pacing_args, "--key", "green",
             "--play", "attack=once-hold", "--end-frame", f"front-attack={end}"]
     assert cli.main(argv) == 1
     assert higgsfield_video.video_provider() == "grok"
-    tasks, settings = calls[0]
-    assert settings == {"concurrency": 2, "stagger_ms": 125, "project_title": root.name}
+    tasks = calls[0]
     assert {task["id"] for task in tasks} == {"front-idle", "front-attack"}
     attack = next(task for task in tasks if task["id"] == "front-attack")
     assert attack["endFrame"] == str(end) and attack["duration"] == 3
@@ -495,7 +525,7 @@ def test_video_set_batches_clips_and_retries_only_missing_items(tmp_path, monkey
 
     fail.clear()
     assert cli.main(argv) == 0
-    assert [task["id"] for task in calls[1][0]] == ["front-idle"]
+    assert [task["id"] for task in calls[1]] == ["front-idle"]
     report = json.loads((root / "set.report.json").read_text())
     reused = next(item for item in report["items"] if item["item"] == "front-attack")
     assert reused["clip"]["reused"] and reused["ok"]

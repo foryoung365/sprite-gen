@@ -56,5 +56,6 @@ workflow / curation selector.
 ## Concurrency & safety
 
 - `gen-set --provider ego-flow` and `video-set --provider ego-flow` submit pending items in one `ego-flow batch` call, running up to `--concurrency` browser tabs in parallel inside a single TaskSpace and one shared Flow project.
-- Standalone `gen` / `video` invocations acquire a POSIX lock file so concurrent processes do not clash over the shared `ego-lite` TaskSpace.
+- To reduce Google Flow rate-limit / `UNUSUAL_ACTIVITY` risk, `ego-flow` batches default to `--concurrency 2` and `--start-gap 10` (`stagger_ms=10000`) when not explicitly overridden.
+- Standalone `gen` / `video` invocations acquire a POSIX lock file so concurrent processes do not clash over the shared `ego-lite` TaskSpace; `ego-flow` itself also provides cross-process slot/submit-gate coordination and per-run isolated TaskSpaces by default.
 - Submitted jobs that fail or time out are never automatically resubmitted; reports and error messages preserve `projectId`, `spaceId`, `workflowId`, and `mediaId` for inspection in Google Flow.

@@ -33,7 +33,7 @@ from sprite_gen.gen.base import (PROVIDER_EGO_FLOW, PROVIDER_HIGGSFIELD, CodexUn
 from sprite_gen.gen.chroma import KEY_BACKGROUND_TEXT
 from sprite_gen.gen.facing import FACINGS, validate as validate_facing
 from sprite_gen.gen import handedness as handed_mod
-from sprite_gen.gen import prompt_parts
+from sprite_gen.gen import ego_flow, prompt_parts
 from sprite_gen.gen.handedness import Handed
 from sprite_gen.video import facing as facing_mod
 from sprite_gen.video import canvas as canvas_mod
@@ -1080,7 +1080,7 @@ def run_item(
 
 def _finish_ego_flow_item(prepared: _PreparedItem, batch_report: dict[str, Any], job: dict[str, Any],
                           batch_error: str | None) -> dict[str, Any]:
-    from sprite_gen.gen import ego_flow, ego_flow_video
+    from sprite_gen.gen import ego_flow_video
 
     result = prepared.result
     if (clip_job := prepared.clip_job) is not None:
@@ -1498,8 +1498,6 @@ def run_set(
             else:
                 record(r)
         if prepared:
-            from sprite_gen.gen import ego_flow
-
             tasks = [prepared[i].clip_job.task for i, *_ in items if i in prepared and prepared[i].clip_job is not None]
             batch_report: dict[str, Any] = {}
             batch_error = None
@@ -1670,8 +1668,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--duration", type=int, default=None, help=f"seconds per clip for every state (default: {DEFAULT_DURATION_SECONDS}, attack {STATE_DURATION_SECONDS['attack']}); a repeating motion holds enough cycles at 3 s and a longer clip only costs more (2026-09-18)")
     parser.add_argument("--resolution", default="720p")
     parser.add_argument("--key", choices=canvas_mod.KEYS, default="auto")
-    parser.add_argument("--concurrency", type=int, default=3, help="parallel clip generations (starts are staggered regardless)")
-    parser.add_argument("--start-gap", type=float, default=START_GAP_SECONDS, help="seconds between clip request starts")
+    parser.add_argument("--concurrency", type=int, default=None,
+                        help=f"parallel clip generations (default {ego_flow.DEFAULT_CONCURRENCY} for ego-flow, "
+                             "3 for other providers)")
+    parser.add_argument("--start-gap", type=float, default=None,
+                        help=f"seconds between clip request starts (default {ego_flow.DEFAULT_STAGGER_MS / 1000:g}s "
+                             f"for ego-flow, {START_GAP_SECONDS:g}s for other providers)")
     parser.add_argument("--shape", choices=canvas_mod.SHAPES, help="force one canvas shape for every state (e.g. wide for a costume or arms that leave a 1:1 frame; square keeps a side walk or run square whatever room its still leaves)")
     parser.add_argument("--anchor", choices=tuple(a for a in loop_mod.ANCHOR_MODES if a != "motion"), default=None, help="default: motion-auto for a walk or run whose loop is searched, none for every other state; motion-auto: automatic regions, local period and XY correction (walk/run only); feet: remove in-canvas drift")
     parser.add_argument("--spill", choices=frames_mod.SPILL_MODES, default="auto", help="auto: judge key reflections from each item's canvas still (default); small / full: force")
@@ -1736,16 +1738,22 @@ def run(**kwargs: object) -> int:
 
 def _run_cli(kwargs: dict[str, object], *, flow: bool) -> int:
     start_gap = kwargs.get("start_gap")
-    gap = float(start_gap if flow and start_gap is not None else start_gap or START_GAP_SECONDS)
     concurrency = kwargs.get("concurrency")
+    if flow:
+        if start_gap is None:
+            start_gap = ego_flow.DEFAULT_STAGGER_MS / 1000.0
+        if concurrency is None:
+            concurrency = ego_flow.DEFAULT_CONCURRENCY
+    else:
+        start_gap = start_gap or START_GAP_SECONDS
+        concurrency = concurrency or 3
     payload = run_set(
         end_frames=_parse_end_frames(list(kwargs.get("end_frame") or [])),
         bases=_parse_bases(list(kwargs.get("base") or [])),  # type: ignore[arg-type]
         states=[s.strip() for s in str(kwargs.get("states") or "").split(",") if s.strip()],
         root=Path(str(kwargs["out_dir"])), character=kwargs.get("character"),  # type: ignore[arg-type]
         duration=(int(kwargs["duration"]) if kwargs.get("duration") else None), resolution=str(kwargs.get("resolution") or "720p"), key=str(kwargs.get("key") or "auto"),
-        concurrency=int(concurrency if flow and concurrency is not None else concurrency or 3),
-        force=bool(kwargs.get("force")), gap=gap,
+        concurrency=int(concurrency), force=bool(kwargs.get("force")), gap=float(start_gap),
         facing=str(kwargs.get("facing") or "right"), facing_fix=str(kwargs.get("facing_fix") or "none"),
         shape=(str(kwargs["shape"]) if kwargs.get("shape") else None), anchor=(str(kwargs["anchor"]) if kwargs.get("anchor") else None), spill=str(kwargs.get("spill") or "auto"),
         body_height=(int(kwargs["body_height"]) if kwargs.get("body_height") else None), fit=str(kwargs.get("fit") or "state"),

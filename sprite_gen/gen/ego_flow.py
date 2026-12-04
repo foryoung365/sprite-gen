@@ -21,6 +21,8 @@ if os.name == "posix":
 
 BINARY = PROVIDER_EGO_FLOW
 BINARY_ENV = "SPRITE_GEN_EGO_FLOW_BIN"
+DEFAULT_CONCURRENCY = 2
+DEFAULT_STAGGER_MS = 10000
 _BROWSER_BINARY = "ego-browser"
 _BROWSER_ENV = "EGO_BROWSER_BIN"
 _PROJECT_FLAGS = {"--project-id", "--new-project", "--project-title"}
@@ -315,7 +317,8 @@ def _manifest_task(task: Mapping[str, Any]) -> dict[str, Any]:
     return resolved
 
 
-def run_batch(tasks: Iterable[Mapping[str, Any]], *, concurrency: int = 3, stagger_ms: int = 3000,
+def run_batch(tasks: Iterable[Mapping[str, Any]], *, concurrency: int = DEFAULT_CONCURRENCY,
+              stagger_ms: int = DEFAULT_STAGGER_MS,
               project_title: str | None = None, timeout: float = 3600, run: Run | None = None) -> dict[str, Any]:
     """Run one manifest and preserve a complete report containing per-job failures."""
     manifest: dict[str, Any] = {"tasks": [_manifest_task(task) for task in tasks]}
