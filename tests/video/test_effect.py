@@ -108,6 +108,8 @@ def cut(directory, output, **kwargs):
 def test_lifetime_cut_keeps_dim_edge_spark_and_terminal_sample(tmp_path):
     report = cut(lifetime_frames(tmp_path), tmp_path / "out")
     assert report["cycle"]["kind"] == "lifetime"
+    assert report["qa"] == {"status": "skipped", "reason": "lifetime effect"}
+    assert not (tmp_path / "out" / "effect.qa.json").exists()
     assert report["cycle"]["start"] == 2 and report["cycle"]["end_frame"] == 87
     assert report["specks_dropped"] == 0
     meta = report["strip"]

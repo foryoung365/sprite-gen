@@ -4,7 +4,13 @@
 
 Run these checks before a sequence is delivered, whatever engine or project it is for. They read finished frames and never change them. `inspect-motion` ([asset-tools](asset-tools.md#motion-and-contact-evidence)) measures timing and contact evidence; these commands turn measurements into verdicts.
 
-**Readability is judged by watching the sequence play.** A check or a vision model's opinion on readability is advice only. Structural problems always block delivery: holes, rigid parts that bend, frames past the cell edge, jump frames, and a KO that never falls.
+**Watch the sequence play before delivery.** Resolve structural faults before delivery. Duplicate props, stray effects, and whether a tall KO pose looks disabled need review in continuous playback.
+
+## Automatic video QA
+
+`video-loop` and `video-set` run `inspect-sprite` after each successful character strip export by default (`--qa on`). They save `<name>.qa.json` and contact sheets in `qa-evidence/` beside the strip. The loop report (`<name>.loop.report.json` by default, or `loop.report.json` inside a set item) records the verdict under `qa`. Evidence paths are relative to the QA report. The set lists item verdicts under `qa_summary` in `set.report.json`, includes check IDs and retake suggestions in `warnings`, and surfaces failures and warnings in `table.md`.
+
+Pass `--qa-config PATH` for project thresholds, body plan, reference height, or internal transparency exemptions. `--qa off` skips the check. Lifetime effects also skip it. By default a QA warning or failure is reported on stderr and the export completes. Use `--qa-strict` to exit with code 2 on QA failure after all exports and reports have been written. For a set this happens after processing every item. If cycle alignment rebuilds a strip, the automatic evidence still shows the original cut. To check the rebuilt cells, run `inspect-sprite` on the aligned strip with the same project configuration and view and facing settings.
 
 ## Commands
 
@@ -27,7 +33,7 @@ The exit code is `0` for a pass, `1` for warnings with no failure, and `2` for a
 
 ## Inputs for `inspect-sprite`
 
-There are three entry points, and the same frames give the same checks through any of them.
+There are three entry points.
 
 | Entry | Reads |
 |---|---|
@@ -81,7 +87,7 @@ Each check has an `id`, a `status`, a `category` (`structural` or `motion`), the
 | Check | Runs on | Verdict |
 |---|---|---|
 | `sprite.frames` · structural | every action | Fail when a frame is empty. Cells, rows, columns, durations and the anchor must be valid and inside the image, or the run stops with an input error. |
-| `sprite.bounds` · structural | every action | Fail when a pixel with alpha ≥ `sprite_bounds_alpha_min` (16) touches a cell edge (cropped or past the edge; the frame and edge are named). Warn when the visible box comes closer than `sprite_min_margin_px` (4) to an edge. Each frame's four margins are reported. |
+| `sprite.bounds` · structural | every action | Fail when a pixel with alpha ≥ `sprite_bounds_alpha_min` (16) touches a checked cell edge. Warn when the visible box comes closer than `sprite_min_margin_px` (4) to a checked edge. Each frame's four margins are reported. A floor-cropped `video-loop` strip read through `--source` may touch the bottom edge (`bottom_flush: true`). Engine and direction atlases, lifetime effects, and a strip with an off-bottom anchor still check all four edges. |
 | `sprite.alpha_fringe` · structural | every action | Fail when partial alpha covers more than 18% of a frame's visible pixels, or when more than 0.5% of them is soft fringe beyond a 2 px neighbourhood of solid pixels. |
 | `sprite.internal_transparency` · structural | every action | Holes and translucent patches inside the body. The silhouette is alpha ≥ 16 with its enclosed areas filled. Pixels more than 3 px from the outside background with alpha < 245 are counted, enclosed fully transparent holes included. Warn at 0.10% of the cell area, fail at 0.50%. Each frame reports its area, share, box (inclusive), deepest point and depth, fully and partly transparent counts, and the readings before exemptions as `raw_*`. |
 | `sprite.color_key` · structural | every action | Fail on any visible near-pure green or magenta key pixel (a key channel ≥ 235, the others ≤ 28). |
@@ -89,13 +95,13 @@ Each check has an `id`, a `status`, a `category` (`structural` or `motion`), the
 | `sprite.height_span` · motion | idle, move | Tallest minus shortest frame at most 2% of the reference for an idle, 8% for a move. |
 | `sprite.gait` · motion | move, biped | The two feet are tracked through the loop, or read inside `foot_boxes`. Touchdowns must alternate left and right. Each foot carries between 35% and 65% of the support time, every frame is readable, the loop is cyclic, and in a back view the same foot never steps twice. Support, transition and airborne frames are listed with each foot's lift, ground offset and sole width. |
 | `sprite.ground_baseline` · motion | idle, move, attack, hit, victory (not flying or hovering) | A standing pose's lowest pixel within 3 px of the ground line. A move's support frames warn between 3 and 5 px off and fail beyond 5 px. |
-| `sprite.body_bob` · motion | idle, move | The upper body must rise and fall: at least 1% of the reference height for an idle, and 0.5% (at least 1 px) for a move. A move's left and right half-steps must bob within 25% of each other. |
+| `sprite.body_bob` · motion | idle, move | The upper body must rise and fall: at least 1% of the reference height for an idle, and 0.5% (at least 1 px) for a move. A move's left and right half-steps must bob within 25% of each other. A missed requirement warns for `legless`, `tracked`, `wheeled` and `stationary` bodies, with the plan recorded in `relaxed_for_body_plan`. |
 | `sprite.repeated_frames` · structural | every action | Two near-identical frames in a row (mean luma change ≤ 0.75 of 255) warn, and three in a row fail. A held last frame of a single play is allowed. |
 | `sprite.stillness` · motion | every action | Fail when the sequence barely moves: a typical frame-to-frame change below 0.75 luma. |
 | `sprite.loop_seam` · structural | loops | Fail when the step from the last frame back to the first is a jump. |
 | `sprite.frame_jump` · structural | loops | A step inside the loop that changes the picture at least twice as much as the typical step and 1.3 times as much as any other step is a jump. It fails when the whole-box change is at least `sprite_frame_jump_min_delta` (2.0 luma), and warns below that. Single plays record jumps and pass, since a strike changes the picture at once. |
 | `sprite.attack_extension` · motion | attack | The furthest-reaching frame must reach at least 10% of the reference height beyond the first and last frames, and at least 2% beyond any other frame: a clear impact frame. Set `facing: left` for an attack drawn facing left. |
-| `sprite.ko_terminal` · structural | ko | The last frame's visible height relative to the first: 60% or less passes, 60–80% warns, and above 80% fails as never fallen. It also fails when the sequence loops or does not settle (no held last frame and a still-moving last step). A warning needs someone to watch it and confirm the body is down: bulky bodies carrying shields or packs stay tall on the ground. |
+| `sprite.ko_terminal` · structural | ko | A looping or unsettled KO fails. Once settled, a final height at most 60% of the initial height passes, and over 60% through 80% warns. Above 80%, `biped` and `quadruped` fail. `legless`, `tracked`, `wheeled`, `flying`, `hovering` and `stationary` warn and record the plan in `height_relaxed_for_body_plan`. Watch a warned KO to confirm the body appears disabled. |
 
 ### Internal transparency exemptions
 

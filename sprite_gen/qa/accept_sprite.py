@@ -14,12 +14,14 @@ from sprite_gen.qa.accept_common import (
 from sprite_gen.qa.accept_gait import track_feet
 from sprite_gen.qa.accept_imaging import dilate, distance_transform, ellipse_kernel, fill_external_background
 from sprite_gen.qa.motion import analyze_motion
-from sprite_gen.spec.assets import FrameSequence, load_asset_states
+from sprite_gen.spec.assets import ASSET_KIND, SET_SHEET_KIND, FrameSequence, load_asset_states
 from sprite_gen.video import cadence
 
 
 GROUND_KINDS = {"idle", "move", "attack", "hit", "victory"}
 BODY_PLANS = {"biped", "quadruped", "legless", "wheeled", "tracked", "flying", "hovering", "stationary"}
+NON_UPRIGHT_KO_PLANS = BODY_PLANS - {"biped", "quadruped"}
+RELAXED_BOB_PLANS = {"legless", "tracked", "wheeled", "stationary"}
 MOVE_ACTIONS = {"move", "walk", "run", "frontwalk", "45_frontwalk"}
 KO_ACTIONS = {"ko", "death", "fall", "die", "defeat"}
 KINDS = GROUND_KINDS | {"ko", "other"}
@@ -295,7 +297,7 @@ def _analyze(spec, action, paths, clip, sequence, reference, limits):
     valid = all(box is not None for box in bounds)
     add("frames", "pass" if valid else "fail", frame_count=len(frames), body_plan=body, anchor_px=list(anchor),
         empty_frames=[index for index, box in enumerate(bounds) if box is None])
-    status, margins = _cell_margins(pixels, limits)
+    status, margins = _cell_margins(pixels, limits, ignore_bottom="source" in spec and clip.get("_bottom_flush", False))
     add("bounds", status, **margins)
     partial, fringe, green, magenta = _alpha_metrics(pixels, masks, limits)
     alpha_ok = max(partial) <= limits["sprite_partial_alpha_max_ratio"] and max(fringe) <= limits["sprite_fringe_max_ratio"]
@@ -356,7 +358,11 @@ def _analyze(spec, action, paths, clip, sequence, reference, limits):
         symmetric, symmetry = True, {}
         if gait and gait["alternating"] and span is not None:
             symmetric, symmetry = _half_step_bob(center, gait["touchdowns"], limits["sprite_move_bob_asymmetry_max_ratio"])
-        add("body_bob", "pass" if both_directions and span >= minimum and symmetric else "fail", body_top_y=center,
+        passed = both_directions and span is not None and span >= minimum and symmetric
+        relaxed = not passed and body in RELAXED_BOB_PLANS
+        if relaxed:
+            symmetry["relaxed_for_body_plan"] = body
+        add("body_bob", "pass" if passed else "warn" if relaxed else "fail", body_top_y=center,
             travel_px=span, minimum_px=minimum, both_directions=both_directions, **symmetry)
 
     hold = ko and not loop and bool(clip.get("hold_last", spec.get("hold_last_default", clip.get("_engine_unit", False))))
@@ -402,17 +408,22 @@ def _analyze(spec, action, paths, clip, sequence, reference, limits):
         end_limit = limits["sprite_ko_end_height_max_ratio"]
         warn_limit = limits["sprite_ko_end_height_warn_ratio"]
         last_step = motion["screen"]["whole"][-2] if motion and len(frames) > 1 else None
+        can_relax_height = body in NON_UPRIGHT_KO_PLANS and end_ratio > warn_limit
         settled = (
-            last_step is not None and heights[-2] / heights[0] <= warn_limit
+            last_step is not None and (can_relax_height or heights[-2] / heights[0] <= warn_limit)
             and last_step <= limits["sprite_near_duplicate_delta_max"]
         )
         stopped = not loop and (hold or settled)
-        if not stopped or end_ratio > warn_limit:
-            ko_status = "fail"
-        else:
+        relaxed = stopped and can_relax_height
+        if relaxed:
+            ko_status = "warn"
+        elif stopped and end_ratio <= warn_limit:
             ko_status = "pass" if end_ratio <= end_limit else "warn"
+        else:
+            ko_status = "fail"
         add("ko_terminal", ko_status, height_px=heights, end_height_ratio=end_ratio, limit=end_limit,
-            warn_limit=warn_limit, hold_last=hold, stopped=stopped, last_step=last_step, loop=loop)
+            warn_limit=warn_limit, hold_last=hold, stopped=stopped, last_step=last_step, loop=loop,
+            **({"height_relaxed_for_body_plan": body} if relaxed else {}))
     return checks, _evidence(frames, bounds, action, ground, table)
 
 
@@ -437,7 +448,7 @@ def _kind(spec, clip, action):
     return "victory" if name == "victory" else "other"
 
 
-def _cell_margins(pixels, limits):
+def _cell_margins(pixels, limits, *, ignore_bottom=False):
     alpha_min = limits["sprite_bounds_alpha_min"]
     minimum = limits["sprite_min_margin_px"]
     rows, fail_frames, warn_frames = [], [], []
@@ -448,15 +459,31 @@ def _cell_margins(pixels, limits):
             x0, y0, x1, y1 = bbox
             height, width = frame.shape[:2]
             margins = dict(left=x0, top=y0, right=width - x1 - 1, bottom=height - y1 - 1)
-            edges = [edge for edge, distance in margins.items() if distance == 0]
+            checked = {edge: distance for edge, distance in margins.items() if not ignore_bottom or edge != "bottom"}
+            edges = [edge for edge, distance in checked.items() if distance == 0]
             if edges:
                 fail_frames.append(index)
-            elif min(margins.values()) < minimum:
+            elif min(checked.values()) < minimum:
                 warn_frames.append(index)
         rows.append({"frame": index, "margins_px": margins, "touching_edges": edges or []})
     status = "fail" if fail_frames else "warn" if warn_frames else "pass"
     return status, {"frames": rows, "fail_frames": fail_frames, "warn_frames": warn_frames,
-                    "alpha_min": alpha_min, "minimum_margin_px": minimum}
+                    "alpha_min": alpha_min, "minimum_margin_px": minimum,
+                    **({"bottom_flush": True} if ignore_bottom else {})}
+
+
+def _bottom_flush_strip(data):
+    keys = data.keys()
+    return (
+        {"frames", "w", "h", "delay_ms"} <= keys
+        and bool(keys & {"source_cut", "sample_indices"})
+        and data.get("kind") not in (ASSET_KIND, SET_SHEET_KIND, "lifetime")
+        and data.get("cycle_kind") != "lifetime"
+        and data.get("body_ref") != "effect-extent"
+        and "frame_layout" not in keys
+        and not (isinstance(data.get("rows"), list) and "cell" in keys)
+        and not {"columns", "rows", "frame_width", "frame_height"} <= keys
+    )
 
 
 def _inputs(spec):
@@ -465,7 +492,8 @@ def _inputs(spec):
         data = read_json(path)
         sequences = load_asset_states(path)
         layout = data.get("animation", {}).get("rows", {})
-        rows = {row["code"]: row for row in data["rows"]} if data.get("kind") == "sprite-gen-video-set-sheet" else {}
+        rows = {row["code"]: row for row in data["rows"]} if data.get("kind") == SET_SHEET_KIND else {}
+        bottom_flush = _bottom_flush_strip(data)
         clips = {}
         for state, sequence in sequences.items():
             action = state or data.get("action") or data.get("state") or path.stem
@@ -478,10 +506,12 @@ def _inputs(spec):
             settings.update(sequence.metadata)
             if data.get("kind") in KINDS:
                 settings["kind"] = data["kind"]
-            anchor = sequence.anchor
+            anchor, size = sequence.anchor, sequence.frames[0].size
+            default_anchor = spec.get("default_anchor", settings.get("default_anchor"))
             if sequence.metadata.get("anchor_source") == "bottom-center default":
-                anchor = tuple(fallback_anchor(sequence.frames[0].size,
-                                               spec.get("default_anchor", settings.get("default_anchor"))))
+                anchor = tuple(fallback_anchor(size, default_anchor))
+            settings["_bottom_flush"] = (bottom_flush and anchor[1] == size[1]
+                                         and fallback_anchor(size, default_anchor)[1] == size[1])
             clips[action] = (sequence.source_files, settings, FrameSequence(sequence.frames, sequence.durations, anchor))
         wanted = spec.get("action")
         if wanted is not None and wanted not in clips:

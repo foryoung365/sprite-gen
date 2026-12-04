@@ -46,6 +46,7 @@ from PIL import Image
 
 from sprite_gen._deps import np
 from sprite_gen.gen import handedness as handed_mod
+from sprite_gen.qa import accept_sprite
 from sprite_gen.spec.runio import atomic_write_text, new_stage, refuse_overlap
 from sprite_gen.util.gif_utils import save_clean_gif
 from sprite_gen.util.resample import resize_cell
@@ -2380,12 +2381,58 @@ def _cell_record(strip_bytes: bytes, cells: list[Image.Image], *, start: int, le
         for k, cell in ((frame(c), cell) for c, cell in zip(samples, cells))]}
 
 
-def run_loop(frames_dir: Path, out_dir: Path, **options: Any) -> dict[str, Any]:
+def _inspect_export(out_dir: Path, name: str, *, state: str | None, body_plan: str | None,
+                    view: str | None, facing: str | None, config: Path | None) -> dict[str, Any]:
+    report_path = (out_dir / f"{name}.qa.json").resolve()
+    exit_code = accept_sprite.run_cli(
+        source=out_dir / f"{name}.strip.json", action=state or None, body_plan=body_plan,
+        view=view, facing=facing, config=config, out=report_path, evidence_dir=out_dir / "qa-evidence",
+    )
+    try:
+        report = accept_sprite.read_json(report_path)
+    except (OSError, ValueError) as exc:
+        report = {"status": "fail", "error": str(exc)}
+        exit_code = 2
+    summary = {
+        "status": report["status"],
+        "exit_code": exit_code,
+        "report": str(report_path),
+        "evidence": report.get("evidence", []),
+        "failed_checks": [check["id"] for check in report.get("checks", []) if check["status"] == "fail"],
+        "warned_checks": [check["id"] for check in report.get("checks", []) if check["status"] == "warn"],
+        "suggested_fix_clauses": report.get("suggested_fix_clauses", {}),
+    }
+    if "error" in report:
+        summary["error"] = report["error"]
+    if summary["status"] in {"warn", "fail"}:
+        print(f"video-loop: {name}: {qa_notice(summary)}", file=sys.stderr)
+    return summary
+
+
+def qa_notice(qa: dict[str, Any]) -> str:
+    details = [
+        f"{label}: {', '.join(qa[key])}"
+        for key, label in (("failed_checks", "failed"), ("warned_checks", "warned"))
+        if qa.get(key)
+    ]
+    if qa.get("error"):
+        details.append(" ".join(qa["error"].splitlines()))
+    checks = f" ({'; '.join(details)})" if details else ""
+    return f"QA {qa['status'].upper()}{checks} — {qa['report']}"
+
+
+def run_loop(frames_dir: Path, out_dir: Path, *, qa: str = "on", qa_config: Path | None = None,
+             qa_strict: bool = False, **options: Any) -> dict[str, Any]:
     """Cut the loop (`_cut_loop`, which takes the options). The frames a size hold or the gait fallback scales back
     are written in folders of the run's own (`_Scratch`), removed however the run ends."""
+    if qa not in {"on", "off"}:
+        raise SystemExit(f"video-loop: --qa must be on or off, got {qa!r}")
     scratch = _Scratch(out_dir)
     try:
-        return _cut_loop(frames_dir, out_dir, scratch=scratch, **options)
+        payload = _cut_loop(frames_dir, out_dir, scratch=scratch, qa=qa, qa_config=qa_config, **options)
+        if qa_strict and payload["qa"]["status"] == "fail":
+            raise SystemExit(payload["qa"]["exit_code"])
+        return payload
     finally:
         scratch.remove()
 
@@ -2413,7 +2460,7 @@ def _cut_loop(
     anchor: str | None = None,
     anchor_regions: list[motion_anchor.Box] | None = None,
     repair: str = "auto",
-    facing: str = "right",
+    facing: str | None = None,
     interpolate: rife_mod.Interpolate | None = None,
     jolt_max: float | None = None,
     head_step_max: float | None = None,
@@ -2437,8 +2484,13 @@ def _cut_loop(
     meters_per_px: float | None = None,
     contacts: list[str] | None = None,
     body_plan: list[body_plan_mod.Body] | None = None,
+    qa: str = "on",
+    qa_config: Path | None = None,
 ) -> dict[str, Any]:
     state = state.strip().lower() if state else state
+    qa_facing = facing
+    if facing is None:
+        facing = "right"
     if pin_tolerance is not None and not (math.isfinite(pin_tolerance) and pin_tolerance >= 0):
         raise SystemExit(f"video-loop: --pin-tolerance must be a finite non-negative number, got {pin_tolerance!r}")
     if state == effect.STATE:
@@ -3233,6 +3285,10 @@ def _cut_loop(
     if state:
         # `video-cycle-align` reads the gait floor of this state when it screens a loop for two cycles.
         strip_meta["state"] = str(state).strip().lower()
+    plans = {body.plan for body in body_plan or []}
+    single_body_plan = next(iter(plans)) if len(plans) == 1 and plans <= accept_sprite.BODY_PLANS else None
+    if single_body_plan and single_body_plan != body_plan_mod.BIPED:
+        strip_meta["body_plan"] = single_body_plan
     if "steps" in cycle:
         # A cut whose steps are known — counted (`--steps`) or two candidate lengths taken so a held part
         # closes (local_cycle._held_rank): `video-cycle-align` reads a return half way as its step.
@@ -3455,6 +3511,13 @@ def _cut_loop(
         refuse(target, out_dir, name, {**report_base, "status": "failed", "error": str(exc), "cycle": cycle}, cut_written=True)
         raise
 
+    if qa == "off":
+        qa_result = {"status": "skipped", "reason": "disabled by --qa off"}
+    elif cycle["kind"] == "lifetime":
+        qa_result = {"status": "skipped", "reason": "lifetime effect"}
+    else:
+        qa_result = _inspect_export(out_dir, name, state=state, body_plan=single_body_plan,
+                                    view=view, facing=qa_facing, config=qa_config)
     payload = {
         **report_base,
         "kind": REPORT_KIND,
@@ -3483,6 +3546,7 @@ def _cut_loop(
         "strip": {"path": str(strip_path), **strip_meta},
         "gif": gif_report,
         "webp": webp_report,
+        "qa": qa_result,
     }
     write_loop_report(target, payload)
     payload["report"] = str(target)
@@ -3500,6 +3564,14 @@ def _seam_pop_max(value: str) -> float | None:
     if not (math.isfinite(bound) and bound > 0):
         raise argparse.ArgumentTypeError(f"{value!r}: a bound over 0, or off")
     return bound
+
+
+def add_qa_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--qa", choices=("on", "off"), default="on",
+                        help="run inspect-sprite after export (default on), writing <name>.qa.json and qa-evidence/")
+    parser.add_argument("--qa-config", type=Path, help="project JSON configuration for inspect-sprite")
+    parser.add_argument("--qa-strict", action="store_true",
+                        help="exit nonzero on QA failure after writing exports and reports")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -3540,7 +3612,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "refuse the first. A top that cannot be read is not refused (`seam_pop_gate: unreadable`); a pinned "
                              f"cut is gated by its pin. --seam-max does not lift it. off: no gate — over {repair_mod.SEAM_POP_REFERENCE:g} "
                              "is a warning line (docs/loop-repair.md section 3, \"The seam pop\")")
-    parser.add_argument("--facing", choices=FACINGS, default="right", help="which way the body faces in the frames (default right): the jolt index's hair, and the size reading video-loop-compare's jump guard reads, are behind it; the jump repair reads the flow either way")
+    parser.add_argument("--facing", choices=FACINGS, help="which way the body faces in the frames (default right): the jolt index's hair, and the size reading video-loop-compare's jump guard reads, are behind it; the jump repair reads the flow either way")
     parser.add_argument("--size-hold", choices=SIZE_HOLD_MODES, default="auto", help="walk/run, --anchor motion-auto or --cycle fixed: auto (default) scales a clip whose height, read one cycle on, changes by 1 %% or more over the clip back to its first frame's size about its feet, and moves its feet to the first frame's row where they climb or sink by 1 %% of the height or more, applied before the cycle search or over the whole clip before a fixed cut is read (a fixed cut is held only where the cut itself shows the change a cycle of its length apart; recorded as size_hold, with each frame's move on a held fixed cut (size_hold.cut_frames), which video-loop-repair holds the source frames by again); off: the frames as filmed, except motion-auto's gait fallback, which after a first search that finds nothing still scales back a change of 3 %% or more by the same reading, its feet where they were filmed (recorded as gait_fallback)")
     parser.add_argument("--steps", type=int, choices=STEPS, default=None,
                         help="--anchor motion-auto: how many steps the cut it takes without this holds, as counted by whoever looked "
@@ -3612,6 +3684,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "the air is the frames that touch neither")
     parser.add_argument("--name", default="loop", help="basename for strip/gif/webp outputs")
     parser.add_argument("--report", type=Path)
+    add_qa_arguments(parser)
 
 
 def run(**kwargs: object) -> int:
@@ -3626,7 +3699,7 @@ def run(**kwargs: object) -> int:
         body_height=kwargs.get("body_height"),  # type: ignore[arg-type]
         anchor=kwargs.get("anchor"),  # None resolves by state inside run_loop
         anchor_regions=kwargs.get("anchor_region"),
-        repair=str(kwargs.get("repair") or "auto"), facing=str(kwargs.get("facing") or "right"),
+        repair=str(kwargs.get("repair") or "auto"), facing=kwargs.get("facing"),  # type: ignore[arg-type]
         jolt_max=kwargs.get("jolt_max"), head_step_max=kwargs.get("head_step_max"),  # type: ignore[arg-type]
         size_hold=str(kwargs.get("size_hold") or "auto"), steps=kwargs.get("steps"),  # type: ignore[arg-type]
         overlap_wrap=str(kwargs.get("overlap_wrap") or "on"), wrap_blend=str(kwargs.get("wrap_blend") or "auto"),
@@ -3643,6 +3716,7 @@ def run(**kwargs: object) -> int:
         meters_per_px=kwargs.get("meters_per_px"),  # type: ignore[arg-type]
         contacts=kwargs.get("contact"),  # type: ignore[arg-type]
         body_plan=body_plan_mod.parse_all(kwargs.get("body_plan")),  # type: ignore[arg-type]
+        qa=str(kwargs.get("qa") or "on"), qa_config=kwargs.get("qa_config"), qa_strict=bool(kwargs.get("qa_strict")),  # type: ignore[arg-type]
     )
     summary = {k: payload[k] for k in ("state", "frames_total", "window", "cycle_seconds", "n_out", "delay_ms", "resampled_seam_ratio", "specks_dropped", "report")}
     summary["cycle"] = {k: payload["cycle"].get(k) for k in ("kind", "start", "length", "period_global", "ratio", "review_recommended", "half_period_guard", "fundamental")}

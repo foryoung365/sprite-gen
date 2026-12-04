@@ -794,6 +794,8 @@ def run_item(
     color_lock_strength: float = 1.0,
     fix: list[str] | None = None,
     meters_per_px: float | None = None,
+    qa: str = "on",
+    qa_config: Path | None = None,
     _defer_clip: bool = False,
 ) -> dict[str, Any] | _PreparedItem:
     """One (direction, state) item, canvas to loop. `play` is the request's play mode for it (`play.MODES`; None, the
@@ -854,8 +856,10 @@ def run_item(
                                facing=facing if direction in handed_mod.LATERAL_VIEWS else "right", view=direction,
                                fill_held=fill_held, out_fps=out_fps, air_retime=air_retime, action_retime=action_retime,
                                hit_stop_ms=hit_stop_ms, color_lock=color_lock, color_lock_strength=color_lock_strength,
-                               meters_per_px=meters_per_px, body_plan=body_plan)
+                               meters_per_px=meters_per_px, body_plan=body_plan, qa=qa, qa_config=qa_config)
         result["loop"] = {"kind": lp["cycle"].get("kind", "periodic"), "cycle": lp["cycle"]["length"], "period": lp["cycle"]["period_global"], "cycle_ratio": round(lp["cycle"]["ratio"], 3), "seam_ratio": lp["resampled_seam_ratio"], "n_out": lp["n_out"], "drift_px": lp["strip"].get("drift_px", 0), "gif": lp["gif"]["file"], "webp": lp["webp"]["file"], "strip": lp["strip"]["path"]}
+        if "qa" in lp:
+            result["loop"]["qa"] = lp["qa"]
         result["loop"]["review_recommended"] = lp["cycle"].get("review_recommended", False)
         result["loop"]["half_period_guard"] = lp["cycle"].get("half_period_guard")
         if (lp["cycle"].get("fundamental") or {}).get("suspects"):
@@ -1319,6 +1323,10 @@ def write_table(results: list[dict[str, Any]], path: Path, *, both: bool = False
                 status += " (jump not repaired: no RIFE)"
             if lp.get("retake"):
                 status += f" (film again: {', '.join(lp['retake']['reasons'])})"
+            qa = lp.get("qa", {})
+            if qa.get("status") in {"fail", "warn"}:
+                checks = ", ".join(qa.get("failed_checks", []) + qa.get("warned_checks", []))
+                status += f" (QA {qa['status'].upper()}" + (f": {checks})" if checks else ")")
             # a cut whose steps are known is two of them; one the step screen suspects may be one
             cycle = f"{lp['cycle']}" + (f" ({lp['steps']} steps)" if lp.get("steps") else " (one step?)" if lp.get("step_screen") else "")
             lines.append(f"| {_view_label(r, both)} | {r['state']} | {lp.get('kind', 'periodic')} | {cycle} | {lp['period'] if lp['period'] is not None else '-'} | {format(lp['seam_ratio'], '.2f') if lp['seam_ratio'] is not None else '-'} | {lp['n_out']} | {status} |")
@@ -1371,6 +1379,9 @@ def run_set(
     color_lock_strength: float = 1.0,
     fix: list[str] | None = None,
     meters_per_px: float | None = None,
+    qa: str = "on",
+    qa_config: Path | None = None,
+    qa_strict: bool = False,
 ) -> dict[str, Any]:
     """`bases` maps a view to its still; `facing` is right, left or `right,left` (`facings_of`), and a view filmed
     both ways is keyed `view@right` and `view@left` (`resolve_bases`). `handed` (`handedness.parse`) puts each
@@ -1381,6 +1392,8 @@ def run_set(
     mode (`play.MODES`) and to the caller's motion text (`item_values`): a motion the engine has no state for is
     filmed under its name in that mode, a named state without one plays as its preset."""
     video_runner = video_runner or run_video_cli
+    if qa not in {"on", "off"}:
+        raise SystemExit(f"video-set: --qa must be on or off, got {qa!r}")
     if align_cycles not in ALIGN_MODES:
         raise SystemExit(f"video-set: --align-cycles must be one of {', '.join(ALIGN_MODES)}")
     if action_retime not in retime_mod.ACTION_RETIME_MODES:
@@ -1474,7 +1487,8 @@ def run_set(
                              end_frame=(end_frames or {}).get(i), play=plays.get(i), motion=motions.get(i),
                              fill_held=fill_held, out_fps=out_fps, air_retime=air_retime, action_retime=action_retime,
                              hit_stop_ms=hit_stop_ms, color_lock=color_lock, color_lock_strength=color_lock_strength,
-                             fix=fix, meters_per_px=meters_per_px, **({"_defer_clip": True} if use_ego_flow else {}))
+                             fix=fix, meters_per_px=meters_per_px, qa=qa, qa_config=qa_config,
+                             **({"_defer_clip": True} if use_ego_flow else {}))
                    for i, d, s, f, b in items]
         prepared: dict[str, _PreparedItem] = {}
         for fut in as_completed(futures):
@@ -1540,11 +1554,27 @@ def run_set(
     # with that question, the way to answer it named as this verb's own flag, once every other item has ended.
     asked = next((codex_unavailable_question(r["asked"]["cause"], r["asked"]["reason"], flag="--still-provider")
                   for r in results if r.get("asked")), None)
+    qa_summary: dict[str, list[str]] = {"passed": [], "warned": [], "failed": [], "skipped": []}
+    qa_buckets = {"pass": "passed", "warn": "warned", "fail": "failed", "skipped": "skipped"}
+    for r in results:
+        item_qa = r.get("loop", {}).get("qa", {"status": "skipped"})
+        status = item_qa["status"]
+        qa_summary[qa_buckets[status]].append(r["item"])
+        if status in {"fail", "warn"}:
+            notice = f"{r['item']}: {loop_mod.qa_notice(item_qa)}"
+            clauses = item_qa.get("suggested_fix_clauses", {})
+            if clauses:
+                fixes = [f"{action}: {', '.join(ids)}" for action, ids in clauses.items()]
+                notice += f" — suggested --fix clauses ({'; '.join(fixes)})"
+            warnings.append(notice)
     payload = {"kind": "sprite-gen-video-set-report", "root": str(root), "states": states, "facing": facing, "facing_fix": facing_fix, "directions": list(bases), **({"handed": [vars(h) for h in handed]} if handed else {}), **({"body_plan": [vars(b) for b in body_plan]} if body_plan else {}), **({"play": play} if play else {}), **({"motion": motion} if motion else {}), **({"fix": list(fix)} if fix else {}), "body_height": body_height, "ok": sum(1 for r in results if r.get("ok")), "failed": failed, "warnings": warnings, **({"asked": asked} if asked else {}), "items": results, "cycle_align": aligned}
+    payload["qa_summary"] = qa_summary
     atomic_write_text(root / "set.report.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     print(table)
     if asked:
         raise ask_codex_unavailable(asked)
+    if qa_strict and qa_summary["failed"]:
+        raise SystemExit(2)
     return payload
 
 
@@ -1682,6 +1712,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the metres a pixel of the clips as filmed holds (video-loop --meters-per-px): the root motion in "
                              "metres, and --air-retime's gravity and speed")
     parser.add_argument("--force", action="store_true", help="regenerate clips that already exist")
+    loop_mod.add_qa_arguments(parser)
 
 
 def run(**kwargs: object) -> int:
@@ -1733,6 +1764,7 @@ def _run_cli(kwargs: dict[str, object], *, flow: bool) -> int:
         color_lock_strength=float(kwargs["color_lock_strength"] if kwargs.get("color_lock_strength") is not None else 1.0),
         fix=list(kwargs.get("fix") or []) or None,  # type: ignore[arg-type]
         meters_per_px=kwargs.get("meters_per_px"),  # type: ignore[arg-type]
+        qa=str(kwargs.get("qa") or "on"), qa_config=kwargs.get("qa_config"), qa_strict=bool(kwargs.get("qa_strict")),  # type: ignore[arg-type]
     )
     return 0 if not payload["failed"] else 1
 

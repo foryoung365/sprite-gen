@@ -10,6 +10,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from sprite_gen.qa import accept_colors, accept_lineup, accept_sprite
+from sprite_gen.video import nonloop
 
 
 def _json(path, data):
@@ -76,6 +77,57 @@ def test_bounds_margin_and_frames(tmp_path, left, expected):
     assert empty["frames"]["metrics"]["empty_frames"] == [0]
 
 
+@pytest.mark.parametrize("pose, status, edges", [
+    ({}, "pass", []), ({"bottom": 107}, "pass", []), ({"left": 2}, "warn", []),
+    ({"left": 0}, "fail", ["left"]), ({"top": 0}, "fail", ["top"]),
+    ({"right": 109}, "fail", ["right"]),
+])
+def test_bottom_flush_video_loop_margins(tmp_path, pose, status, edges):
+    _strip(tmp_path, "gesture", [_pose(**{"bottom": 109, **pose})])
+    source = _json(tmp_path / "gesture.json", {"frames": 1, "w": 110, "h": 110, "delay_ms": 80, "sample_indices": [0]})
+    bounds = _checks({"source": source})["bounds"]
+    assert bounds["status"] == status
+    metrics = bounds["metrics"]
+    assert metrics["bottom_flush"] is True
+    assert metrics["frames"][0]["margins_px"] == {
+        "left": pose.get("left", 36), "top": pose.get("top", 16),
+        "right": 109 - pose.get("right", 74), "bottom": 109 - pose.get("bottom", 109),
+    }
+    assert metrics["frames"][0]["touching_edges"] == edges
+    assert metrics["fail_frames"] == ([0] if status == "fail" else [])
+    assert metrics["warn_frames"] == ([0] if status == "warn" else [])
+
+
+def test_bottom_flush_source_descriptor_boundaries(tmp_path):
+    spec = _strip(tmp_path, "gesture", [_pose(bottom=109)])
+    descriptor = tmp_path / "gesture.json"
+    strip = {"frames": 1, "w": 110, "h": 110, "delay_ms": 80}
+    cut = {**strip, "source_cut": {"source": "clip", "start": 0, "length": 1, "samples": [0]}}
+    for kind in ("once", "once-return", "lifetime"):
+        playback = nonloop.metadata({"kind": kind, "start": 0, "event_frame": 0}, [0])
+        source = _json(descriptor, {**cut, **playback, "kind": kind})
+        bounds = _checks({"source": source})["bounds"]
+        assert bounds["status"] == ("fail" if kind == "lifetime" else "pass")
+        assert bounds["metrics"].get("bottom_flush", False) == (kind != "lifetime")
+
+    for data in (strip, {**cut, "body_ref": "effect-extent"}, {**cut, "default_anchor": [55, 105]},
+                 {**cut, "anchor": [55, 105]}, {**cut, "rows": ["gesture"], "cell": [110, 110], "fps": 12}):
+        bounds = _checks({"source": _json(descriptor, data)})["bounds"]
+        assert bounds["status"] == "fail"
+        assert "bottom_flush" not in bounds["metrics"]
+        assert bounds["metrics"]["frames"][0]["touching_edges"] == ["bottom"]
+
+    source = _json(descriptor, cut)
+    assert _status(_checks({"source": source, "default_anchor": {"ratio": [0.5, 0.95]}}), "bounds") == "fail"
+    assert _status(_checks({"source": source, "default_anchor": {"ratio": [0.5, 1.0]}}), "bounds") == "pass"
+    assert _status(_checks(spec), "bounds") == "fail"
+
+    result = _cli("inspect-sprite", "--source", source)
+    report = json.loads(result.stdout)
+    bounds = next(check for check in report["checks"] if check["id"] == "sprite.bounds")
+    assert bounds["status"] == "pass" and bounds["metrics"]["bottom_flush"] is True
+
+
 def test_alpha_fringe_color_key_and_internal_regions(tmp_path):
     solid = _pose()
     hole, crown, fringe, key = (solid.copy() for _ in range(4))
@@ -136,6 +188,50 @@ def test_height_span_attack_and_ko(tmp_path):
         assert _status(_checks(spec), "ko_terminal") == expected
     spec["metadata"]["hold_last"] = False
     assert _status(_checks(spec), "ko_terminal") == "fail"
+
+
+@pytest.mark.parametrize("body_plan, expected", [
+    ("biped", "fail"), ("quadruped", "fail"), ("legless", "warn"), ("tracked", "warn"),
+])
+def test_tall_ko_must_stop_to_relax_height(tmp_path, body_plan, expected):
+    terminal = _pose(top=24)
+    spec = _strip(tmp_path, "ko", [_pose(), terminal, terminal], body_plan=body_plan)
+    check = _checks(spec)["ko_terminal"]
+    assert check["status"] == expected
+    assert check["metrics"]["end_height_ratio"] > check["metrics"]["warn_limit"]
+    assert check["metrics"]["stopped"] == (expected == "warn")
+    assert check["metrics"].get("height_relaxed_for_body_plan") == (body_plan if expected == "warn" else None)
+
+    spec["metadata"]["hold_last"] = True
+    check = _checks(spec)["ko_terminal"]
+    assert check["status"] == expected and check["metrics"]["stopped"] is True
+
+    spec["metadata"]["loop"] = True
+    check = _checks(spec)["ko_terminal"]
+    assert check["status"] == "fail" and check["metrics"]["stopped"] is False
+    assert "height_relaxed_for_body_plan" not in check["metrics"]
+
+    moving = _pose(top=24, left=15, right=59, color="#e4d0c0")
+    spec = _strip(tmp_path, "ko", [_pose(), terminal, moving], body_plan=body_plan)
+    check = _checks(spec)["ko_terminal"]
+    assert check["status"] == "fail" and check["metrics"]["stopped"] is False
+    assert "height_relaxed_for_body_plan" not in check["metrics"]
+
+
+@pytest.mark.parametrize("action", ["idle", "move"])
+@pytest.mark.parametrize("body_plan, expected", [
+    ("biped", "fail"), ("quadruped", "fail"), ("flying", "fail"), ("hovering", "fail"),
+    ("legless", "warn"), ("tracked", "warn"), ("wheeled", "warn"), ("stationary", "warn"),
+])
+def test_flat_body_bob_verdict_depends_on_body_plan(tmp_path, action, body_plan, expected):
+    shifted = _pose(left=39, right=77)
+    flat = _checks(_strip(tmp_path, action, [_pose(), shifted], body_plan=body_plan))["body_bob"]
+    assert flat["status"] == expected
+    assert flat["metrics"]["travel_px"] == 0
+    assert flat["metrics"].get("relaxed_for_body_plan") == (body_plan if expected == "warn" else None)
+    bobbing = _checks(_strip(tmp_path, action, [_pose(), _pose(top=18)], body_plan=body_plan))["body_bob"]
+    assert bobbing["status"] == "pass"
+    assert "relaxed_for_body_plan" not in bobbing["metrics"]
 
 
 def test_frame_jump_loop_seam_and_stillness(tmp_path):
