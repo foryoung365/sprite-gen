@@ -49,7 +49,7 @@ Generation entry points: **make sprites**, **make an image**, or **animate a sti
 
 ## Start every generation request here
 
-**This fork spends Higgsfield credits by default** for images, clips and sounds, through the signed-in `higgsfield` CLI; codex, Grok, OpenAI and ElevenLabs run only when named. Read [higgsfield](docs/higgsfield.md). On Windows the venv's entry point is `$SPRITE_GEN_ROOT/.venv/Scripts/sprite-gen.exe` (and `python.exe`) where this guide says `.venv/bin/`.
+**This fork spends Higgsfield credits by default** for images, clips and sounds, through the signed-in `higgsfield` CLI; `ego-flow` (Google Flow via `ego-lite`, [ego-flow](docs/ego-flow.md)), codex, Grok, OpenAI and ElevenLabs run only when named. Read [higgsfield](docs/higgsfield.md). On Windows the venv's entry point is `$SPRITE_GEN_ROOT/.venv/Scripts/sprite-gen.exe` (and `python.exe`) where this guide says `.venv/bin/`.
 
 For a standalone video clip, read [video](docs/video.md) and use `sprite-gen video`.
 This route works from any agent engine and delivers a verified MP4 plus report.
@@ -92,12 +92,12 @@ front-facing observations also remain unchanged. Mirroring does not preserve lef
 
 | Task | Entry | Contract |
 |---|---|---|
-| Image sprites (Higgsfield by default) | `prepare`, `gen-set`, `extract`, compose and QA | [atlas-workflow](docs/atlas-workflow.md), [higgsfield](docs/higgsfield.md) |
+| Image sprites (Higgsfield by default; `--provider ego-flow` for Google Flow) | `prepare`, `gen-set`, `extract`, compose and QA | [atlas-workflow](docs/atlas-workflow.md), [higgsfield](docs/higgsfield.md), [ego-flow](docs/ego-flow.md) |
 | GPT image sprites | `prepare`, `gen-set --provider codex`, `extract`, compose and QA | [atlas-workflow](docs/atlas-workflow.md) |
-| Standalone video / animate a still, pin a last frame, reference images | `video` (`--image`, `--last-frame`, `--reference`) | [video](docs/video.md) |
+| Standalone video / animate a still, pin a last frame, reference images | `video` (`--image`, `--last-frame`, `--reference`; `--provider higgsfield\|grok\|ego-flow`) | [video](docs/video.md), [ego-flow](docs/ego-flow.md#clips) |
 | Continue or edit an existing clip | `video-extend`, `video-edit` | [video](docs/video.md) |
 | A clip run left unfinished (its line or report names a `request_id`): ask for it again, never submit it again | `video-resume --request-id <id>` | [video](docs/video.md#sprite-gen-video-resume--ask-again-for-an-unfinished-generation) |
-| Video sprites (Higgsfield by default; `--provider grok` for Grok) | `video-set` (`--fix`, `--color-lock`, `--hit-stop-ms`) | [video-pipeline](docs/video-pipeline.md), [higgsfield](docs/higgsfield.md#clips) |
+| Video sprites (Higgsfield by default; `--provider grok` for Grok; `--provider ego-flow` for Google Flow multi-tab batch) | `video-set` (`--fix`, `--color-lock`, `--hit-stop-ms`) | [video-pipeline](docs/video-pipeline.md), [higgsfield](docs/higgsfield.md#clips), [ego-flow](docs/ego-flow.md#clips) |
 | OKLab height-banded chroma lock & colour flicker measurement on keyed frames | `video-color-lock` (or `video-loop --color-lock on`) | [video-pipeline](docs/video-pipeline.md#9-oklab-banded-colour-lock-attack-event-timeline--retake---fix-clauses) |
 | A soft part of a walk loop or cycle frames sways with the body (the Sway layer): an ellipse after `video-cycle-align`, `--read-on <sha256>` for a cut, `--stretch-floor D` for least area, `--frames` for full frames, `--breathe` for the breath drive, a flat share to move a region whole, `--gain-across` for across gain, and `--reference` for a way in or out of a loop | `video-sway` (old name `video-follow`) | [video-pipeline](docs/video-pipeline.md#6-the-sway-layer--video-sway) |
 | Where an ellipse is carried in every other cell, and what the move changes there (an arm crossing a chest moves with it; the stretch, the bend and the seam): a record and boards of every cell, nothing moved; a seam under a third moving region is not counted | `video-sway-inspect` (old name `video-follow-inspect`) | [video-pipeline](docs/video-pipeline.md#inspecting-a-sway--video-sway-inspect) |
@@ -109,7 +109,7 @@ front-facing observations also remain unchanged. Mirroring does not preserve lef
 | Restore post-processing damage in the current cut from its exact source times, preserving normal cells and playback | `video-source-manifest` → `video-loop-repair` → `video-loop-compare` | [source restoration](docs/loop-comparison.md#restoring-the-active-cut-from-source) |
 | Video sprites from a clip your agent makes with a connected video MCP (ZCRE, 지크) | `video-canvas`, `video-prompt --no-last-frame`, the agent's own MCP tools (quote, user approval, generate, save the mp4), then `video-frames` and `video-loop`, and for a walk or run cut in two or more directions `video-cycle-align --view …` over their loop directories. sprite-gen never calls the MCP. | [video-pipeline](docs/video-pipeline.md#a-clip-from-a-video-mcp-on-your-agent--zcre) |
 | Typography logo, wordmark or title lettering (로고, 타이포그래피, 타이틀 글자): the title lettered into a title screen or poster first, then only its lettering redrawn on a key and cut out with its glow; the text is read back and a misspelt logo refused | `logo --text … --style …` (`--mood` to start from a picture you have, `--lettering` to cut again for nothing) | [logo](docs/logo.md) |
-| Ordinary image or edit | `gen` (Higgsfield, the default: [higgsfield](docs/higgsfield.md#images)), `gen --provider codex` or `gen --provider grok` (the subscription login first; without one grok uses `XAI_API_KEY`, and a codex signed in with an API key bills it — both per call, said on stderr) | [gen](docs/gen.md) |
+| Ordinary image or edit | `gen` (Higgsfield, the default: [higgsfield](docs/higgsfield.md#images)), `gen --provider ego-flow` ([ego-flow](docs/ego-flow.md#images)), `gen --provider codex` or `gen --provider grok` (the subscription login first; without one grok uses `XAI_API_KEY`, and a codex signed in with an API key bills it — both per call, said on stderr) | [gen](docs/gen.md) |
 | Pixel art the model draws directly as a grid, 8–48 px, on your Claude subscription (`claude` signed in), or without one on `ANTHROPIC_API_KEY`, **billed per call** | `pixel-draw` | [pixel-draw](docs/pixel-draw.md) |
 | Image generation with no login available (server, container, SaaS) | `gen --provider openai` — server/SaaS route on `OPENAI_API_KEY`, **billed per call**, never a default; it runs only when named, or when the user chose it for a codex that cannot run | [gen](docs/gen.md#subscription-first--openai-runs-only-when-you-chose-it) |
 | Base and direction anchors | `anchor` | [directional-anchor-workflow](docs/directional-anchor-workflow.md) |

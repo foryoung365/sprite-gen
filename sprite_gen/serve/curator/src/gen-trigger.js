@@ -14,6 +14,7 @@ const GEN_PROVIDERS = [
   { value: "higgsfield", label: "Higgsfield" },
   { value: "codex", label: "GPT" },
   { value: "grok", label: "Grok" },
+  { value: "ego-flow", label: "Google Flow (ego-lite)" },
 ];
 
 // 공용 모델 선택 위젯 — 표기/순서/기본값(higgsfield)의 유일한 자리

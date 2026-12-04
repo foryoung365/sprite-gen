@@ -258,6 +258,7 @@ os.environ["SPRITE_GEN_HARD_DEFAULT_PROVIDER"] = "codex"
 os.environ["SPRITE_GEN_VIDEO_PROVIDER"] = "grok"
 os.environ["SPRITE_GEN_SOUND_PROVIDER"] = "elevenlabs"
 os.environ["SPRITE_GEN_HIGGSFIELD_BIN"] = str(Path(__file__).resolve().parent / "no-higgsfield-binary-here")
+os.environ["SPRITE_GEN_EGO_FLOW_BIN"] = str(Path(__file__).resolve().parent / "no-ego-flow-binary-here")
 
 
 @pytest.fixture(autouse=True)

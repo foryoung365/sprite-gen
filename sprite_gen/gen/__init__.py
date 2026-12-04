@@ -62,6 +62,7 @@ from . import prompt_parts
 from .base import (
     CODEX_UNAVAILABLE_EXIT,
     PROVIDER_CODEX,
+    PROVIDER_EGO_FLOW,
     PROVIDER_GROK,
     PROVIDER_HIGGSFIELD,
     PROVIDER_OPENAI,
@@ -80,12 +81,13 @@ from .base import (
     verify_png,
 )
 from .codex_provider import CodexProvider
+from .ego_flow_provider import EgoFlowProvider
 from .grok_provider import GrokProvider
 from .higgsfield_provider import HiggsfieldProvider
 from .openai_provider import OpenAIProvider
 from sprite_gen.util.console import utf8_streams
 
-PROVIDERS = (PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_OPENAI, PROVIDER_HIGGSFIELD)
+PROVIDERS = (PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_OPENAI, PROVIDER_HIGGSFIELD, PROVIDER_EGO_FLOW)
 # `--alpha-mode`: `auto` reads the provider's declared strategy (the SSoT);
 # `native` / `chroma` force one. Forcing `native` on a chroma-only provider fails
 # loud — a strategy the backend cannot execute is not a fallback candidate.
@@ -249,6 +251,8 @@ def _make_provider(name: str, *, keep_session: bool):
         return OpenAIProvider()
     if name == PROVIDER_HIGGSFIELD:
         return HiggsfieldProvider()
+    if name == PROVIDER_EGO_FLOW:
+        return EgoFlowProvider()
     raise SystemExit(f"gen: unknown provider {name!r}; expected one of {', '.join(PROVIDERS)}")
 
 

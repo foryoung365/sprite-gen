@@ -62,7 +62,7 @@ from sprite_gen.spec.runio import atomic_write_text, refuse_overlap
 from sprite_gen.util.cli_kwargs import namespace_from_kwargs
 from . import address, prompt_parts, refusal, retry
 from . import handedness as handed_mod
-from .base import PROVIDER_GROK, PROVIDER_HIGGSFIELD, announce_api_billing, print_json
+from .base import PROVIDER_EGO_FLOW, PROVIDER_GROK, PROVIDER_HIGGSFIELD, announce_api_billing, print_json
 from .facing import FACINGS, validate as validate_facing
 from sprite_gen.video import facing as facing_mod
 from .xai import (
@@ -404,7 +404,8 @@ class VideoResult:
         }
 
 
-def _validate(request: VideoRequest) -> None:
+def _validate(request: VideoRequest, *, provider: str | None = None) -> None:
+    flow = provider == PROVIDER_EGO_FLOW
     validate_facing(request.facing, request.facing_fix)
     if request.direction not in (None, *handed_mod.VIEWS):
         raise SystemExit("video: --direction must be side, front, back, front_diagonal or back_diagonal")
@@ -420,20 +421,20 @@ def _validate(request: VideoRequest) -> None:
         _require_still(request.image, "--image")
     if request.last_frame is not None:
         _require_still(request.last_frame, "--last-frame")
-        if request.model == CLASSIC_MODEL:
+        if not flow and request.model == CLASSIC_MODEL:
             raise SystemExit(f"video: --last-frame needs {DEFAULT_MODEL}; the classic {CLASSIC_MODEL} rejects last_frame")
     references = request.reference_images
     tags = sorted({int(n) for n in REFERENCE_TAG.findall(request.prompt)})
     if references:
-        if len(references) > REFERENCE_MAX:
+        if not flow and len(references) > REFERENCE_MAX:
             raise SystemExit(f"video: at most {REFERENCE_MAX} --reference images, got {len(references)}")
         for path in references:
             _require_still(path, "--reference")
-        if request.resolution == "1080p":
+        if not flow and request.resolution == "1080p":
             raise SystemExit(
                 f"video: reference-to-video is capped at {REFERENCE_MAX_RESOLUTION}; --resolution 1080p is not available with --reference"
             )
-        if request.model == CLASSIC_MODEL and request.image is not None:
+        if not flow and request.model == CLASSIC_MODEL and request.image is not None:
             raise SystemExit(f"video: the classic {CLASSIC_MODEL} rejects --image combined with --reference; use {DEFAULT_MODEL}")
         out_of_range = [n for n in tags if n >= len(references)]
         if out_of_range:
@@ -445,11 +446,11 @@ def _validate(request: VideoRequest) -> None:
         raise SystemExit(
             f"video: prompt mentions {', '.join(f'<IMAGE_{n}>' for n in tags)} but no --reference image was given"
         )
-    if not (DURATION_MIN <= request.duration <= DURATION_MAX):
+    if not flow and not (DURATION_MIN <= request.duration <= DURATION_MAX):
         raise SystemExit(f"video: --duration must be {DURATION_MIN}..{DURATION_MAX} seconds, got {request.duration}")
-    if request.resolution not in RESOLUTIONS:
+    if not flow and request.resolution not in RESOLUTIONS:
         raise SystemExit(f"video: --resolution must be one of {', '.join(RESOLUTIONS)}, got {request.resolution!r}")
-    if request.aspect_ratio is not None and request.aspect_ratio not in ASPECT_RATIOS:
+    if not flow and request.aspect_ratio is not None and request.aspect_ratio not in ASPECT_RATIOS:
         raise SystemExit(f"video: --aspect-ratio must be one of {', '.join(ASPECT_RATIOS)}, got {request.aspect_ratio!r}")
 
 
@@ -1007,7 +1008,7 @@ def _add_prompt_and_report(parser: argparse.ArgumentParser) -> None:
 def _add_provider(parser: argparse.ArgumentParser) -> None:
     from . import higgsfield_video
     parser.add_argument("--provider", choices=higgsfield_video.PROVIDERS, default=None,
-                        help=f"higgsfield (default; {higgsfield_video.PROVIDER_ENV} changes it) or grok")
+                        help=f"higgsfield (default; {higgsfield_video.PROVIDER_ENV} changes it), grok or ego-flow")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1024,7 +1025,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     _add_prompt_and_report(parser)
     parser.add_argument("--duration", type=int, default=6, help=f"seconds, {DURATION_MIN}..{DURATION_MAX} (default 6)")
-    parser.add_argument("--resolution", choices=RESOLUTIONS, default="720p")
+    parser.add_argument("--resolution", choices=(*RESOLUTIONS, "360p"), default="720p")
     parser.add_argument("--aspect-ratio", choices=ASPECT_RATIOS, default=None, help="default: the still's own ratio")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     audio = parser.add_mutually_exclusive_group()
@@ -1099,8 +1100,12 @@ def _run(args: argparse.Namespace) -> int:
         direction=args.direction, facing=args.facing, facing_fix=args.facing_fix,
     )
     from . import higgsfield_video
-    if higgsfield_video.video_provider(args.provider) == PROVIDER_HIGGSFIELD:
+    provider = higgsfield_video.video_provider(args.provider)
+    if provider == PROVIDER_HIGGSFIELD:
         return _publish_report(args, lambda: higgsfield_video.generate_video(request))
+    if provider == PROVIDER_EGO_FLOW:
+        from . import ego_flow_video
+        return _publish_report(args, lambda: ego_flow_video.generate_video(request))
     return _publish_report(args, lambda: generate_video(request))
 
 
@@ -1117,8 +1122,12 @@ def _run_edit(args: argparse.Namespace) -> int:
 def _run_resume(args: argparse.Namespace) -> int:
     request = ResumeRequest(request_id=args.request_id, out=args.out)
     from . import higgsfield_video
-    if higgsfield_video.video_provider(args.provider) == PROVIDER_HIGGSFIELD:
+    provider = higgsfield_video.video_provider(args.provider)
+    if provider == PROVIDER_HIGGSFIELD:
         return _publish_report(args, lambda: higgsfield_video.resume_video(request))
+    if provider == PROVIDER_EGO_FLOW:
+        from . import ego_flow_video
+        return _publish_report(args, lambda: ego_flow_video.resume_video(request))
     return _publish_report(args, lambda: resume_video(request))
 
 

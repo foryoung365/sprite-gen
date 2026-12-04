@@ -21,14 +21,15 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from PIL import Image
 
 from sprite_gen.spec.runio import atomic_write_text
-from sprite_gen.gen.base import (PROVIDER_HIGGSFIELD, CodexUnavailableAsk, ask_codex_unavailable, child_asked,
-                                 codex_unavailable_question, run_logged)
+from sprite_gen.gen.base import (PROVIDER_EGO_FLOW, PROVIDER_HIGGSFIELD, CodexUnavailableAsk, ask_codex_unavailable,
+                                 child_asked, codex_unavailable_question, run_logged)
 from sprite_gen.gen.chroma import KEY_BACKGROUND_TEXT
 from sprite_gen.gen.facing import FACINGS, validate as validate_facing
 from sprite_gen.gen import handedness as handed_mod
@@ -51,6 +52,9 @@ from sprite_gen.video import retime as retime_mod
 from sprite_gen.video import effect, nonloop
 from sprite_gen.video import play as play_mod
 from sprite_gen.util.console import utf8_streams
+
+if TYPE_CHECKING:
+    from sprite_gen.gen.video import VideoRequest
 
 START_GAP_SECONDS = 2.0
 # Clip length the batch asks the video model for. 3 s holds two or more cycles of every
@@ -733,6 +737,23 @@ def walk_start_still(base: Path, direction: str, item_dir: Path, *, key: str, fo
     return out, {"redrawn": True, "reused": False, "still": str(out), "key": kind, "report": str(report)}
 
 
+@dataclass
+class _ClipJob:
+    request: VideoRequest
+    spec: dict[str, Any]
+    task: dict[str, Any]
+    download: Path
+    end_digest: str | None
+    started: float
+
+
+@dataclass
+class _PreparedItem:
+    result: dict[str, Any]
+    finish: Callable[[], None]
+    clip_job: _ClipJob | None = None
+
+
 def run_item(
     *,
     item: str,
@@ -773,7 +794,8 @@ def run_item(
     color_lock_strength: float = 1.0,
     fix: list[str] | None = None,
     meters_per_px: float | None = None,
-) -> dict[str, Any]:
+    _defer_clip: bool = False,
+) -> dict[str, Any] | _PreparedItem:
     """One (direction, state) item, canvas to loop. `play` is the request's play mode for it (`play.MODES`; None, the
     state's preset) and `motion` the caller's own motion text in place of the state's sentence. `anchor` is the
     request's `--anchor`; None cuts the loop with the item's own (`anchor_for`)."""
@@ -802,7 +824,6 @@ def run_item(
     _refuse_mirror_with_handed(facing_fix, handed)
     duration = duration_for(state, duration)
     item_dir = root / item
-    item_dir.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"item": item, "direction": direction, "state": state, "play": mode, "dir": str(item_dir)}
     if motion is not None:
         result["motion"] = motion
@@ -810,123 +831,8 @@ def run_item(
     pins = pins_last_frame(state, direction, play)
     if direction in handed_mod.LATERAL_VIEWS:
         result["turned"] = facing
-    try:
-        prompt_key = key if key in ("green", "magenta", "white") else ("magenta" if uses_magi2(pins=pins, end_frame=end_frame) else "green")
-        parts = clip_prompt_parts(direction, state, character, facing=facing, motion=motion, handed=handed,
-                                  body_plan=body_plan, play=play, fix=fix, key=prompt_key)
-        prompt = parts.text
-        if parts.notes:
-            result["prompt_notes"] = parts.notes
-        if fix:
-            resolved_fix = fix_clauses_mod.resolve_fix_clauses(fix, state=state, facing=facing, key=prompt_key)
-            if resolved_fix["clauses"]:
-                result["fix"] = resolved_fix
-        needs = handed_mod.first_frame_needs(handed or [], direction, facing if direction in handed_mod.LATERAL_VIEWS else None,
-                                             gait=state in GAIT_STATES)
-        if needs:
-            result["still_needs"] = needs
-        end_digest = hashlib.sha256(end_frame.read_bytes()).hexdigest() if end_frame is not None else None
-        clip = item_dir / "clip.mp4"
-        clip_report = item_dir / "clip.report.json"
-        reuse_clip = clip.exists() and clip_report.exists() and not force
-        if reuse_clip:
-            try:
-                previous = json.loads(clip_report.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise SystemExit("cannot verify cached clip prompt; use --force to regenerate") from exc
-            if mode == play_mod.ONCE_HOLD and isinstance(previous, dict) and previous.get("end_frame_sha256") != end_digest:
-                raise SystemExit("cached clip end frame differs; use --force to regenerate")
-            if not isinstance(previous, dict) or previous.get("prompt") != prompt:
-                raise SystemExit("cached clip prompt differs (including facing); use --force to regenerate")
-        canvas_png = item_dir / "canvas.png"
-        canvas_report_path = item_dir / "canvas.report.json"
-        if reuse_clip:
-            try:
-                canvas_report = json.loads(canvas_report_path.read_text(encoding="utf-8"))
-                if not isinstance(canvas_report, dict) or not canvas_png.is_file():
-                    raise ValueError("missing canvas")
-                if not all(key in canvas_report for key in ("shape", "canvas", "offset")):
-                    raise ValueError("incomplete canvas report")
-                if canvas_report.get("fit", "state") != fit:
-                    raise ValueError("cached canvas was framed with another --fit")
-                if direction == "side" and not lifetime:
-                    prior = canvas_report.get("facing_check") or {}
-                    if not isinstance(prior, dict):
-                        raise ValueError("invalid cached facing")
-                    if (prior.get("requested") != facing or prior.get("fix") != facing_fix
-                            or prior.get("source_sha256") != facing_mod.digest(base)):
-                        raise ValueError("unverified cached facing")
-            except (OSError, ValueError) as exc:
-                raise SystemExit("cannot verify cached canvas/facing; use --force to regenerate") from exc
-        else:
-            still = base
-            facing_report = None
-            if starts_mid_step(state, direction, body_plan) and walk_start == "redraw":
-                still, result["walk_start"] = walk_start_still(base, direction, item_dir, key=key, force=force,
-                                                               runner=redraw_runner, provider=still_provider, handed=handed,
-                                                               body_plan=body_plan)
-            if direction == "side" and not lifetime:
-                if prepare_side is not None:
-                    still, facing_report = prepare_side(base)
-                else:
-                    still = item_dir / "facing.png"
-                    facing_report = facing_mod.prepare_still(base, still, facing=facing, fix=facing_fix,
-                                                             vision=_facing_vision())
-            # a lifetime is framed as an effect, whatever its name: on black, its centre kept. The view tells the
-            # canvas whether a walk or run crosses the picture, whose still's room it reads (`canvas.gait_room`)
-            from sprite_gen.gen import higgsfield_video
-            env_model = (os.environ.get(higgsfield_video.MODEL_ENV) or "").strip()
-            auto_magenta = (
-                not lifetime
-                and uses_magi2(pins=pins, end_frame=end_frame)
-                and (video_runner is run_video_cli or env_model in higgsfield_video.MAGI2_MODELS)
-            )
-            canvas_extra: dict[str, Any] = {}
-            if auto_magenta:
-                canvas_extra["target_key"] = "magenta"
-                if fit == "state":
-                    canvas_extra["bottom_pad"] = MAGI2_BOTTOM_PAD
-            canvas_report = canvas_mod.run_canvas(still, canvas_png, state=effect.STATE if lifetime else state, shape=shape, facing=facing if direction not in ("front", "back") else "right", headroom=None, lead=None, report_path=canvas_report_path, fit=fit, view=direction, **canvas_extra)
-            if facing_report is not None:
-                canvas_report["facing_check"] = facing_report
-                atomic_write_text(canvas_report_path, json.dumps(canvas_report, ensure_ascii=False, indent=2) + "\n")
-        result["canvas"] = {k: canvas_report[k] for k in ("fit", "shape", "canvas", "offset") if k in canvas_report}
-        if "room" in canvas_report:
-            # the still's room around its silhouette, and why the square is widened when it is short
-            result["canvas"]["room"] = {k: canvas_report["room"][k]
-                                        for k in ("view", "front_px", "behind_px", "front", "behind", "need", "short", "added_px", "added_rows")}
-            if canvas_report["room"]["short"]:
-                result["canvas"]["why"] = canvas_report["why"]
-        if "facing_check" in canvas_report:
-            result["facing"] = canvas_report["facing_check"]
 
-        if reuse_clip:
-            result["clip"] = {"reused": True}
-        else:
-            # One run of `sprite-gen video`: a 429 is sent again inside it (`gen.retry`), so a second run here
-            # would be a second retry loop on top of the first, each of its POSTs a request.
-            _staggered_start(gap)
-            pin_frame = Path(canvas_report["end_frame"]) if lifetime else canvas_png
-            pin = {"last_frame": pin_frame} if pins else {}
-            if end_frame is not None:
-                with Image.open(end_frame) as final, Image.open(canvas_png) as initial:
-                    if final.size != initial.size or canvas_mod.corner_key(final) != canvas_mod.corner_key(initial):
-                        raise SystemExit("video-set: end frame must match the start canvas size and background key")
-                pin = {"last_frame": end_frame}
-            attempts = [video_runner(canvas_png, prompt, clip, clip_report, duration=duration, resolution=resolution,
-                                     log=item_dir / "clip.log", **pin)]
-            result["clip"] = {"attempts": attempts, "duration": duration, "last_frame": str(end_frame) if end_frame is not None else pins}
-            if attempts[-1] != 0 or not clip.exists():
-                raise SystemExit(f"clip generation failed after {len(attempts)} attempt(s); see {item_dir / 'clip.log'}")
-            try:  # what the clip ran on, as its report says: the Grok login or XAI_API_KEY
-                result["clip"]["auth_source"] = json.loads(clip_report.read_text()).get("auth_source")
-            except (OSError, ValueError):
-                result["clip"]["auth_source"] = None
-            if end_digest is not None:
-                generated = json.loads(clip_report.read_text())
-                generated["end_frame_sha256"] = end_digest
-                atomic_write_text(clip_report, json.dumps(generated, ensure_ascii=False, indent=2) + "\n")
-
+    def finish() -> None:
         # a tight frame is clipped on purpose; leftover key background still fails. `decontam` is passed
         # whatever its value: run_frames defaults to auto, so leaving it out would not mean off
         extra = {"alpha_mode": "brightness"} if lifetime else {}
@@ -1002,6 +908,148 @@ def run_item(
             result["loop"]["jump_repair"] = {k: lp["jump_repair"][k] for k in ("applied", "why", "off_max_before", "seam", "install")
                                              if k in lp["jump_repair"]}
         result["ok"] = True
+
+    generating_flow = False
+    try:
+        item_dir.mkdir(parents=True, exist_ok=True)
+        prompt_key = key if key in ("green", "magenta", "white") else ("magenta" if uses_magi2(pins=pins, end_frame=end_frame) else "green")
+        parts = clip_prompt_parts(direction, state, character, facing=facing, motion=motion, handed=handed,
+                                  body_plan=body_plan, play=play, fix=fix, key=prompt_key)
+        prompt = parts.text
+        if parts.notes:
+            result["prompt_notes"] = parts.notes
+        if fix:
+            resolved_fix = fix_clauses_mod.resolve_fix_clauses(fix, state=state, facing=facing, key=prompt_key)
+            if resolved_fix["clauses"]:
+                result["fix"] = resolved_fix
+        needs = handed_mod.first_frame_needs(handed or [], direction, facing if direction in handed_mod.LATERAL_VIEWS else None,
+                                             gait=state in GAIT_STATES)
+        if needs:
+            result["still_needs"] = needs
+        end_digest = hashlib.sha256(end_frame.read_bytes()).hexdigest() if end_frame is not None else None
+        clip = item_dir / "clip.mp4"
+        clip_report = item_dir / "clip.report.json"
+        reuse_clip = clip.exists() and clip_report.exists() and not force
+        if reuse_clip:
+            try:
+                previous = json.loads(clip_report.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise SystemExit("cannot verify cached clip prompt; use --force to regenerate") from exc
+            if mode == play_mod.ONCE_HOLD and isinstance(previous, dict) and previous.get("end_frame_sha256") != end_digest:
+                raise SystemExit("cached clip end frame differs; use --force to regenerate")
+            if not isinstance(previous, dict) or previous.get("prompt") != prompt:
+                raise SystemExit("cached clip prompt differs (including facing); use --force to regenerate")
+        canvas_png = item_dir / "canvas.png"
+        canvas_report_path = item_dir / "canvas.report.json"
+        if reuse_clip:
+            try:
+                canvas_report = json.loads(canvas_report_path.read_text(encoding="utf-8"))
+                if not isinstance(canvas_report, dict) or not canvas_png.is_file():
+                    raise ValueError("missing canvas")
+                if not all(key in canvas_report for key in ("shape", "canvas", "offset")):
+                    raise ValueError("incomplete canvas report")
+                if canvas_report.get("fit", "state") != fit:
+                    raise ValueError("cached canvas was framed with another --fit")
+                if direction == "side" and not lifetime:
+                    prior = canvas_report.get("facing_check") or {}
+                    if not isinstance(prior, dict):
+                        raise ValueError("invalid cached facing")
+                    if (prior.get("requested") != facing or prior.get("fix") != facing_fix
+                            or prior.get("source_sha256") != facing_mod.digest(base)):
+                        raise ValueError("unverified cached facing")
+            except (OSError, ValueError) as exc:
+                raise SystemExit("cannot verify cached canvas/facing; use --force to regenerate") from exc
+        else:
+            if _defer_clip:
+                generating_flow = True
+                clip_report.unlink(missing_ok=True)
+                clip.unlink(missing_ok=True)
+                (item_dir / ".ego-flow-clip.mp4").unlink(missing_ok=True)
+            still = base
+            facing_report = None
+            if starts_mid_step(state, direction, body_plan) and walk_start == "redraw":
+                still, result["walk_start"] = walk_start_still(base, direction, item_dir, key=key, force=force,
+                                                               runner=redraw_runner, provider=still_provider, handed=handed,
+                                                               body_plan=body_plan)
+            if direction == "side" and not lifetime:
+                if prepare_side is not None:
+                    still, facing_report = prepare_side(base)
+                else:
+                    still = item_dir / "facing.png"
+                    facing_report = facing_mod.prepare_still(base, still, facing=facing, fix=facing_fix,
+                                                             vision=_facing_vision())
+            # a lifetime is framed as an effect, whatever its name: on black, its centre kept. The view tells the
+            # canvas whether a walk or run crosses the picture, whose still's room it reads (`canvas.gait_room`)
+            from sprite_gen.gen import higgsfield_video
+            env_model = (os.environ.get(higgsfield_video.MODEL_ENV) or "").strip()
+            auto_magenta = (
+                not lifetime
+                and uses_magi2(pins=pins, end_frame=end_frame)
+                and (video_runner is run_video_cli or env_model in higgsfield_video.MAGI2_MODELS)
+            )
+            canvas_extra: dict[str, Any] = {}
+            if auto_magenta:
+                canvas_extra["target_key"] = "magenta"
+                if fit == "state":
+                    canvas_extra["bottom_pad"] = MAGI2_BOTTOM_PAD
+            canvas_report = canvas_mod.run_canvas(still, canvas_png, state=effect.STATE if lifetime else state, shape=shape, facing=facing if direction not in ("front", "back") else "right", headroom=None, lead=None, report_path=canvas_report_path, fit=fit, view=direction, **canvas_extra)
+            if facing_report is not None:
+                canvas_report["facing_check"] = facing_report
+                atomic_write_text(canvas_report_path, json.dumps(canvas_report, ensure_ascii=False, indent=2) + "\n")
+        result["canvas"] = {k: canvas_report[k] for k in ("fit", "shape", "canvas", "offset") if k in canvas_report}
+        if "room" in canvas_report:
+            # the still's room around its silhouette, and why the square is widened when it is short
+            result["canvas"]["room"] = {k: canvas_report["room"][k]
+                                        for k in ("view", "front_px", "behind_px", "front", "behind", "need", "short", "added_px", "added_rows")}
+            if canvas_report["room"]["short"]:
+                result["canvas"]["why"] = canvas_report["why"]
+        if "facing_check" in canvas_report:
+            result["facing"] = canvas_report["facing_check"]
+
+        if reuse_clip:
+            result["clip"] = {"reused": True}
+            if _defer_clip:
+                return _PreparedItem(result, finish)
+        else:
+            # One run of `sprite-gen video`: a 429 is sent again inside it (`gen.retry`), so a second run here
+            # would be a second retry loop on top of the first, each of its POSTs a request.
+            if not _defer_clip:
+                _staggered_start(gap)
+            pin_frame = Path(canvas_report["end_frame"]) if lifetime else canvas_png
+            pin = {"last_frame": pin_frame} if pins else {}
+            if end_frame is not None:
+                with Image.open(end_frame) as final, Image.open(canvas_png) as initial:
+                    if final.size != initial.size or canvas_mod.corner_key(final) != canvas_mod.corner_key(initial):
+                        raise SystemExit("video-set: end frame must match the start canvas size and background key")
+                pin = {"last_frame": end_frame}
+            if _defer_clip:
+                from sprite_gen.gen import ego_flow_video, video
+
+                last_frame = video._resolved(pin.get("last_frame"))
+                request = video.VideoRequest(image=canvas_png, prompt=prompt, out=clip, duration=duration,
+                                             resolution=resolution, generate_audio=False, last_frame=last_frame)
+                video._validate(request, provider=PROVIDER_EGO_FLOW)
+                spec = ego_flow_video.spec_for(request, canvas_png, last_frame, [])
+                download = item_dir / ".ego-flow-clip.mp4"
+                task = ego_flow_video.build_batch_task(item, spec, download)
+                result["clip"] = {"duration": duration, "last_frame": str(end_frame) if end_frame is not None else pins}
+                return _PreparedItem(result, finish,
+                                     _ClipJob(request, spec, task, download, end_digest, time.monotonic()))
+            attempts = [video_runner(canvas_png, prompt, clip, clip_report, duration=duration, resolution=resolution,
+                                     log=item_dir / "clip.log", **pin)]
+            result["clip"] = {"attempts": attempts, "duration": duration, "last_frame": str(end_frame) if end_frame is not None else pins}
+            if attempts[-1] != 0 or not clip.exists():
+                raise SystemExit(f"clip generation failed after {len(attempts)} attempt(s); see {item_dir / 'clip.log'}")
+            try:  # what the clip ran on, as its report says: the Grok login or XAI_API_KEY
+                result["clip"]["auth_source"] = json.loads(clip_report.read_text()).get("auth_source")
+            except (OSError, ValueError):
+                result["clip"]["auth_source"] = None
+            if end_digest is not None:
+                generated = json.loads(clip_report.read_text())
+                generated["end_frame_sha256"] = end_digest
+                atomic_write_text(clip_report, json.dumps(generated, ensure_ascii=False, indent=2) + "\n")
+
+        finish()
     except CodexUnavailableAsk as exc:
         result["ok"] = False
         result["asked"] = exc.question
@@ -1009,6 +1057,52 @@ def run_item(
     except SystemExit as exc:
         result["ok"] = False
         result["error"] = str(exc)
+    except (OSError, ValueError) as exc:
+        if not _defer_clip:
+            raise
+        result.update(ok=False, error=str(exc))
+    if generating_flow:
+        atomic_write_text(item_dir / "clip.log", result["error"] + "\n")
+    return result
+
+
+def _finish_ego_flow_item(prepared: _PreparedItem, batch_report: dict[str, Any], job: dict[str, Any],
+                          batch_error: str | None) -> dict[str, Any]:
+    from sprite_gen.gen import ego_flow, ego_flow_video
+
+    result = prepared.result
+    if (clip_job := prepared.clip_job) is not None:
+        request = clip_job.request
+        report_path = request.out.with_suffix(".report.json")
+        log_path = request.out.with_suffix(".log")
+        try:
+            result["clip"]["attempts"] = [1]
+            if batch_error is not None:
+                raise SystemExit(batch_error)
+            if job.get("status") != "done":
+                raise SystemExit(ego_flow.job_error(batch_report, job))
+            video_result = ego_flow_video.publish_video(request, clip_job.spec, clip_job.download.read_bytes(),
+                                                        ego_flow.job_metadata(batch_report, job),
+                                                        elapsed_seconds=time.monotonic() - clip_job.started)
+            payload = video_result.to_dict()
+            if clip_job.end_digest is not None:
+                payload["end_frame_sha256"] = clip_job.end_digest
+            report_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            atomic_write_text(log_path, report_text)
+            atomic_write_text(report_path, report_text)
+            result["clip"].update(attempts=[0], auth_source=payload["auth_source"])
+        except (SystemExit, OSError, ValueError) as exc:
+            report_path.unlink(missing_ok=True)
+            request.out.unlink(missing_ok=True)
+            atomic_write_text(log_path, f"{exc}\n")
+            result.update(ok=False, error=str(exc))
+            return result
+        finally:
+            clip_job.download.unlink(missing_ok=True)
+    try:
+        prepared.finish()
+    except (SystemExit, OSError, ValueError) as exc:
+        result.update(ok=False, error=str(exc))
     return result
 
 
@@ -1239,7 +1333,7 @@ def run_set(
     concurrency: int,
     force: bool,
     gap: float,
-    video_runner: Callable[..., int] = run_video_cli,
+    video_runner: Callable[..., int] | None = None,
     shape: str | None = None,
     anchor: str | None = None,
     spill: str = "auto",
@@ -1278,6 +1372,7 @@ def run_set(
     `play` (`--play`) and `motion` (`--motion`) map a state of the set — every item of it — or one item to its play
     mode (`play.MODES`) and to the caller's motion text (`item_values`): a motion the engine has no state for is
     filmed under its name in that mode, a named state without one plays as its preset."""
+    video_runner = video_runner or run_video_cli
     if align_cycles not in ALIGN_MODES:
         raise SystemExit(f"video-set: --align-cycles must be one of {', '.join(ALIGN_MODES)}")
     if action_retime not in retime_mod.ACTION_RETIME_MODES:
@@ -1335,26 +1430,68 @@ def run_set(
     results: list[dict[str, Any]] = []
     # States share a base. A run-local lock ensures exactly one vision call per
     # side still and facing, even when several state workers reach it together.
-    prepared: dict[tuple[Path, str], tuple[Path, dict]] = {}
+    side_stills: dict[tuple[Path, str], tuple[Path, dict]] = {}
     prepare_lock = threading.Lock()
 
     def side_preparer(turned: str) -> Callable[[Path], tuple[Path, dict]]:
         def prepare_side(base: Path) -> tuple[Path, dict]:
             with prepare_lock:
-                if (base, turned) not in prepared:
+                if (base, turned) not in side_stills:
                     corrected = root / (f"side-{turned}.facing.png" if both else "side.facing.png")
                     report = facing_mod.prepare_still(base, corrected, facing=turned, fix=facing_fix,
                                                       vision=_facing_vision())
-                    prepared[(base, turned)] = (corrected, report)
-                return prepared[(base, turned)]
+                    side_stills[(base, turned)] = (corrected, report)
+                return side_stills[(base, turned)]
         return prepare_side
 
+    def record(r: dict[str, Any]) -> None:
+        results.append(r)
+        print(json.dumps({k: r[k] for k in ("item", "ok") if k in r} | ({"error": r["error"]} if not r.get("ok") else {"seam": r["loop"]["seam_ratio"]}), ensure_ascii=False), flush=True)
+
+    use_ego_flow = False
+    if video_runner is run_video_cli:
+        from sprite_gen.gen import higgsfield_video
+        try:
+            use_ego_flow = higgsfield_video.video_provider() == PROVIDER_EGO_FLOW
+        except SystemExit:
+            pass  # The existing runner reports an invalid provider on each item.
+
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as ex:
-        futures = {ex.submit(run_item, item=i, direction=d, state=s, base=b, root=root, character=character, duration=duration, resolution=resolution, key=key, force=force, gap=gap, video_runner=video_runner, shape=shape, anchor=anchor, spill=spill, facing=f, facing_fix=facing_fix, prepare_side=side_preparer(f), body_height=body_height, fit=fit, decontam=decontam, walk_start=walk_start, redraw_runner=redraw_runner, still_provider=still_provider, handed=handed, body_plan=body_plan, **({"end_frame": end_frames[i]} if end_frames and i in end_frames else {}), **({"play": plays[i]} if i in plays else {}), **({"motion": motions[i]} if i in motions else {}), fill_held=fill_held, out_fps=out_fps, air_retime=air_retime, action_retime=action_retime, hit_stop_ms=hit_stop_ms, color_lock=color_lock, color_lock_strength=color_lock_strength, fix=fix, meters_per_px=meters_per_px): i for i, d, s, f, b in items}
+        futures = [ex.submit(run_item, item=i, direction=d, state=s, base=b, root=root, character=character,
+                             duration=duration, resolution=resolution, key=key, force=force, gap=gap,
+                             video_runner=video_runner, shape=shape, anchor=anchor, spill=spill, facing=f,
+                             facing_fix=facing_fix, prepare_side=side_preparer(f), body_height=body_height,
+                             fit=fit, decontam=decontam, walk_start=walk_start, redraw_runner=redraw_runner,
+                             still_provider=still_provider, handed=handed, body_plan=body_plan,
+                             end_frame=(end_frames or {}).get(i), play=plays.get(i), motion=motions.get(i),
+                             fill_held=fill_held, out_fps=out_fps, air_retime=air_retime, action_retime=action_retime,
+                             hit_stop_ms=hit_stop_ms, color_lock=color_lock, color_lock_strength=color_lock_strength,
+                             fix=fix, meters_per_px=meters_per_px, **({"_defer_clip": True} if use_ego_flow else {}))
+                   for i, d, s, f, b in items]
+        prepared: dict[str, _PreparedItem] = {}
         for fut in as_completed(futures):
             r = fut.result()
-            results.append(r)
-            print(json.dumps({k: r[k] for k in ("item", "ok") if k in r} | ({"error": r["error"]} if not r.get("ok") else {"seam": r["loop"]["seam_ratio"]}), ensure_ascii=False), flush=True)
+            if isinstance(r, _PreparedItem):
+                prepared[r.result["item"]] = r
+            else:
+                record(r)
+        if prepared:
+            from sprite_gen.gen import ego_flow
+
+            tasks = [prepared[i].clip_job.task for i, *_ in items if i in prepared and prepared[i].clip_job is not None]
+            batch_report: dict[str, Any] = {}
+            batch_error = None
+            if tasks:
+                try:
+                    batch_report = ego_flow.run_batch(tasks, concurrency=max(1, concurrency),
+                                                      stagger_ms=max(0, int(round(gap * 1000))), project_title=root.name)
+                except ego_flow.EgoFlowError as exc:
+                    batch_error = str(exc)
+            jobs = {job["id"]: job for job in batch_report.get("jobs", [])}
+            finishes = [ex.submit(_finish_ego_flow_item, row, batch_report, jobs.get(item, {"id": item}), batch_error)
+                        for item, row in prepared.items()]
+            for fut in as_completed(finishes):
+                record(fut.result())
     results.sort(key=lambda r: [i for i, *_ in items].index(r["item"]))
     aligned = align_gaits(results, root, align_cycles, interpolate=interpolate, between=align_between, feet=align_feet)
     table = write_table(results, root / "table.md", both=both)
@@ -1451,12 +1588,15 @@ def _parse_end_frames(values: list[str]) -> dict[str, Path]:
 
 
 def _facing_vision():
-    """Who looks at a side view's facing: the clip provider's own check (higgsfield's on the Claude subscription),
-    or None for Grok's."""
+    """Use the clip provider's facing check, with the default vision route for Grok."""
     from sprite_gen.gen import higgsfield_video
-    if higgsfield_video.video_provider() == PROVIDER_HIGGSFIELD:
+    provider = higgsfield_video.video_provider()
+    if provider == PROVIDER_HIGGSFIELD:
         from sprite_gen.gen.higgsfield_provider import HiggsfieldProvider
         return HiggsfieldProvider()
+    if provider == PROVIDER_EGO_FLOW:
+        from sprite_gen.gen.ego_flow_provider import EgoFlowProvider
+        return EgoFlowProvider()
     return None
 
 
@@ -1464,7 +1604,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     from sprite_gen.gen import higgsfield_video
     parser.add_argument("--provider", choices=higgsfield_video.PROVIDERS, default=None,
                         help=f"who films every clip: higgsfield (default; {higgsfield_video.PROVIDER_ENV} changes it) "
-                             "or grok")
+                             "or grok or ego-flow")
     parser.add_argument("--base", action="append", default=[], help="direction=still.png (repeatable: side=..., front=..., back=...); filmed facing right,left, a side or diagonal view takes one still per facing: side@right=..., side@left=...")
     parser.add_argument("--facing", default="right", help="which way the side and diagonal views face, for both prompt and canvas: right (default), left, or right,left to film each of them both ways from a still drawn each way (no mirroring); ignored for front/back")
     parser.add_argument("--facing-fix", choices=facing_mod.FIXES, default="none", help="side inputs: record only (none, default), or opt into mirror (refused with --handed)")
@@ -1531,17 +1671,36 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(**kwargs: object) -> int:
-    if kwargs.get("provider"):
-        # Every clip is a child `sprite-gen video`, which reads the provider from the environment it inherits.
-        from sprite_gen.gen import higgsfield_video
-        os.environ[higgsfield_video.PROVIDER_ENV] = str(kwargs["provider"])
+    from sprite_gen.gen import higgsfield_video
+
+    provider_env = higgsfield_video.PROVIDER_ENV
+    previous = os.environ.get(provider_env)
+    provider = kwargs.get("provider")
+    if provider:
+        os.environ[provider_env] = str(provider)
+    try:
+        flow = os.environ.get(provider_env, "").strip() == PROVIDER_EGO_FLOW
+        return _run_cli(kwargs, flow=flow)
+    finally:
+        if provider == PROVIDER_EGO_FLOW:
+            if previous is None:
+                os.environ.pop(provider_env, None)
+            else:
+                os.environ[provider_env] = previous
+
+
+def _run_cli(kwargs: dict[str, object], *, flow: bool) -> int:
+    start_gap = kwargs.get("start_gap")
+    gap = float(start_gap if flow and start_gap is not None else start_gap or START_GAP_SECONDS)
+    concurrency = kwargs.get("concurrency")
     payload = run_set(
         end_frames=_parse_end_frames(list(kwargs.get("end_frame") or [])),
         bases=_parse_bases(list(kwargs.get("base") or [])),  # type: ignore[arg-type]
         states=[s.strip() for s in str(kwargs.get("states") or "").split(",") if s.strip()],
         root=Path(str(kwargs["out_dir"])), character=kwargs.get("character"),  # type: ignore[arg-type]
         duration=(int(kwargs["duration"]) if kwargs.get("duration") else None), resolution=str(kwargs.get("resolution") or "720p"), key=str(kwargs.get("key") or "auto"),
-        concurrency=int(kwargs.get("concurrency") or 3), force=bool(kwargs.get("force")), gap=float(kwargs.get("start_gap") or START_GAP_SECONDS),
+        concurrency=int(concurrency if flow and concurrency is not None else concurrency or 3),
+        force=bool(kwargs.get("force")), gap=gap,
         facing=str(kwargs.get("facing") or "right"), facing_fix=str(kwargs.get("facing_fix") or "none"),
         shape=(str(kwargs["shape"]) if kwargs.get("shape") else None), anchor=(str(kwargs["anchor"]) if kwargs.get("anchor") else None), spill=str(kwargs.get("spill") or "auto"),
         body_height=(int(kwargs["body_height"]) if kwargs.get("body_height") else None), fit=str(kwargs.get("fit") or "state"),

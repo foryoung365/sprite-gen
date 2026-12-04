@@ -57,7 +57,7 @@ from sprite_gen.effects.breathe import (DEFAULT_DEPTH, DEFAULT_LAG, freeze_anato
                                 reference_key)
 from sprite_gen.effects import interpolate as interpolate_mod
 from sprite_gen import gen as gen_mod
-from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_HIGGSFIELD
+from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_EGO_FLOW, PROVIDER_GROK, PROVIDER_HIGGSFIELD
 from sprite_gen.curate.curation import (CURATION_FILENAME, SCHEMA_VERSION, effective_logical_height,
                                  REF_ANCHOR, REF_BASIS, REF_GUIDE,
                                  empty_curation, frame_variant, imported_ref_role,
@@ -1063,7 +1063,7 @@ def run_compose(run_dir: Path) -> dict:
 # (gen-trigger.js GEN_PROVIDERS mirrors it). The curator's own set: the reroll CLI takes every gen provider,
 # and capabilities.PROVIDER_CALLS["curation"] counts on openai not being here.
 # This fork offers higgsfield first (docs/higgsfield.md).
-CURATOR_PROVIDERS = (PROVIDER_HIGGSFIELD, PROVIDER_CODEX, PROVIDER_GROK)
+CURATOR_PROVIDERS = (PROVIDER_HIGGSFIELD, PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_EGO_FLOW)
 
 
 def run_interpolate(run_dir: Path, state: str, index_a: int, index_b: int,

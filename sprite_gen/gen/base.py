@@ -34,6 +34,7 @@ PROVIDER_GROK = "grok"
 PROVIDER_OPENAI = "openai"
 # This fork's default (docs/higgsfield.md).
 PROVIDER_HIGGSFIELD = "higgsfield"
+PROVIDER_EGO_FLOW = "ego-flow"
 
 # Transparency strategy — a capability each provider declares exactly once
 # (`Provider.transparency`). The orchestrator reads it; nothing else decides.
@@ -148,12 +149,12 @@ def provider_binary(name: str) -> str:
     return shutil.which(name) or name
 
 
-# The words of the two notices a person must see on their terminal even when a batch verb keeps a
-# child's output in a log (`run_logged`): a call billed per call, and a default provider switched.
+# Provider notices that must remain visible when a batch verb keeps a child's output in a log.
 API_CHARGE_WORDS = "this is a per-call API charge, not a subscription"
 PROVIDER_SWITCH_WORDS = "— falling back to"
 # The words of the line a Higgsfield job says before it is created (`higgsfield.announce`): its price in credits.
 HIGGSFIELD_CREDIT_WORDS = "spends Higgsfield credits"
+EGO_FLOW_NOTICE_WORDS = "runs on Google Flow (ego-lite)"
 
 # The one question sprite-gen hands back instead of an image (docs/gen.md "When codex cannot run"): a call that
 # named no provider found codex unable to run, and what the user chose for that is to be asked. Nothing was
@@ -223,17 +224,15 @@ def announce_api_billing(provider: str, env_name: str, detail: str = "") -> None
 
 
 def run_logged(cmd: list[str], log: Path) -> int:
-    """Run a child command with all its output in `log`. The lines that announce a per-call charge
-    or a default provider switched for being unavailable also go to this process's stderr as they
-    come: a batch verb (`gen-set`, `video-set`) keeps each item's output in its own log, and those
-    two lines are for the person running it, before the request leaves."""
+    """Keep the child output in `log` and forward provider notices to stderr as they arrive."""
     with log.open("w", encoding="utf-8") as fh:
         child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                  encoding="utf-8", errors="replace")
         assert child.stdout is not None
         for line in child.stdout:
             fh.write(line)
-            if API_CHARGE_WORDS in line or PROVIDER_SWITCH_WORDS in line or HIGGSFIELD_CREDIT_WORDS in line:
+            if any(words in line for words in (API_CHARGE_WORDS, PROVIDER_SWITCH_WORDS,
+                                               HIGGSFIELD_CREDIT_WORDS, EGO_FLOW_NOTICE_WORDS)):
                 print(line.rstrip("\n"), file=sys.stderr, flush=True)
         return child.wait()
 

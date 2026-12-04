@@ -2,8 +2,8 @@
 """Credential readiness is not proof of a paid subscription or remaining quota."""
 from __future__ import annotations
 
-from sprite_gen.gen import codex_provider, higgsfield
-from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_HIGGSFIELD, PROVIDER_OPENAI
+from sprite_gen.gen import codex_provider, ego_flow, higgsfield
+from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_EGO_FLOW, PROVIDER_GROK, PROVIDER_HIGGSFIELD, PROVIDER_OPENAI
 from sprite_gen.gen.openai_provider import AUTH_ENV as OPENAI_AUTH_ENV
 from sprite_gen.gen.openai_provider import resolve_credential as resolve_openai_credential
 from sprite_gen.gen.xai import AUTH_SOURCE_API_KEY, resolve_credential
@@ -51,6 +51,10 @@ def probe_access(provider: str) -> dict:
                 "subscription": status.get("subscription_plan_type") or "unknown",
                 "quota": credits if isinstance(credits, (int, float)) else "unknown",
                 "reason": "Higgsfield jobs spend plan credits; each job states its price before it is created."}
+    if provider == PROVIDER_EGO_FLOW:
+        available, reason = ego_flow.is_available()
+        return {**result, "login": "ready" if available else LOGIN_UNAVAILABLE, "billing": "credits",
+                "reason": reason}
     if provider != PROVIDER_GROK:
         raise ValueError(f"unknown provider: {provider}")
     try:

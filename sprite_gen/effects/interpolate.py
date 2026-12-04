@@ -46,12 +46,12 @@ from PIL import Image
 
 from sprite_gen.frames.extract import (extract_component_images, register_row_frames,
                       remove_chroma_background_ycbcr, tighten_components)
-from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_HIGGSFIELD
+from sprite_gen.gen.base import PROVIDER_CODEX, PROVIDER_EGO_FLOW, PROVIDER_GROK, PROVIDER_HIGGSFIELD
 from sprite_gen.spec.layout import raw_rel, take_raw_rel
 from sprite_gen.spec.runio import load_request, write_request
 from sprite_gen.util.console import utf8_streams
 
-PROVIDERS = (PROVIDER_HIGGSFIELD, PROVIDER_CODEX, PROVIDER_GROK)
+PROVIDERS = (PROVIDER_HIGGSFIELD, PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_EGO_FLOW)
 # 보간 자기 기본값. gen 의 HARD_DEFAULT_PROVIDER 와 따로 정한다. 이 포크는 higgsfield (docs/higgsfield.md);
 # 3-way 실측 비교 승자는 codex (docs/frame-interpolation.md).
 DEFAULT_PROVIDER = PROVIDER_HIGGSFIELD
