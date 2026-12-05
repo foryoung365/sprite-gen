@@ -22,6 +22,7 @@ MODULE_DOMAIN = {
     'accept_lineup': 'qa',
     'motion': 'qa',
     'handed': 'qa',
+    'holds': 'qa',
     'render': 'scene',
     'inspect_scene': 'scene',
     'model': 'scene',
@@ -43,6 +44,7 @@ MODULE_DOMAIN = {
     'sway_inspect': 'video',
     'set_sheet': 'video',
     'stop': 'video',
+    'chain': 'video',
     'compare': 'video',
     'restoration': 'video',
     'source': 'video',
@@ -124,9 +126,9 @@ TOOL_GROUPS: list[dict[str, object]] = [
      "chain": "cutout · slice-sheet · ui-kit · unpack-atlas (each stands alone)", "doc": "docs/sheet-slicing.md"},
     {"key": "D", "name": "post-processing", "verbs": ["recolor", "recolor-palette", "breathe", "export-pngs", "export-aseprite"],
      "chain": "recolor · breathe · export-pngs · export-aseprite", "doc": "docs/recolor.md"},
-    {"key": "E", "name": "asset tools", "verbs": ["background-tile", "shadow", "inspect-motion",
+    {"key": "E", "name": "asset tools", "verbs": ["background-tile", "shadow", "inspect-motion", "inspect-holds",
      "inspect-sprite", "inspect-action-colors", "inspect-lineup"],
-     "chain": "background-tile · shadow · inspect-motion · inspect-sprite · inspect-action-colors · inspect-lineup", "doc": "docs/asset-tools.md"},
+     "chain": "background-tile · shadow · inspect-motion · inspect-holds · inspect-sprite · inspect-action-colors · inspect-lineup", "doc": "docs/asset-tools.md"},
 ]
 
 WORKFLOWS: list[dict[str, object]] = [
