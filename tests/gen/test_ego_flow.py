@@ -388,7 +388,7 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(
         assert option(command, "--concurrency") == str(conc)
         assert option(command, "--stagger-ms") == "10000"
         manifest = json.loads(Path(option(command, "batch")).read_text(encoding="utf-8"))
-        assert manifest["projectTitle"] == root.name
+        assert "projectTitle" not in manifest
         tasks = manifest["tasks"]
         calls.append(tasks)
         reports = []
@@ -487,7 +487,7 @@ def test_video_set_batches_clips_and_retries_only_missing_items(
         assert option(command, "--concurrency") == str(conc)
         assert option(command, "--stagger-ms") == str(stagger_ms)
         manifest = json.loads(Path(option(command, "batch")).read_text(encoding="utf-8"))
-        assert manifest["projectTitle"] == root.name
+        assert "projectTitle" not in manifest
         tasks = manifest["tasks"]
         calls.append(tasks)
         reports = []

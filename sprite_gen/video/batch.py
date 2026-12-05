@@ -1509,8 +1509,7 @@ def run_set(
                       f"(concurrency={conc}, stagger={gap:g}s): {', '.join(item_names)}",
                       file=sys.stderr, flush=True)
                 try:
-                    batch_report = ego_flow.run_batch(tasks, concurrency=conc, stagger_ms=stagger_ms,
-                                                      project_title=root.name)
+                    batch_report = ego_flow.run_batch(tasks, concurrency=conc, stagger_ms=stagger_ms)
                 except ego_flow.EgoFlowError as exc:
                     batch_error = str(exc)
             jobs = {job["id"]: job for job in batch_report.get("jobs", [])}
