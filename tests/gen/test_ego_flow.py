@@ -21,6 +21,17 @@ from sprite_gen.workflow import access, catalog, guide
 PROJECT = "12345678-1234-1234-1234-123456789abc"
 OTHER_PROJECT = "87654321-4321-4321-4321-abcdef123456"
 MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 12
+OMNI_SILENT_PROMPT = (
+    "Completely silent video with no audio, no voice, no sound effects, and no music. "
+    "Maintain the exact facing direction throughout with no turning around or horizontal flipping. "
+    "No extra particles, no glowing shapes, no flashes, no motion lines, no floating graphics, "
+    "and no added objects of any kind."
+)
+OMNI_REFERENCE_HOLD_PROMPT = (
+    "Starting directly from the exact pose and framing shown in the reference image, "
+    "hold the final pose completely motionless during the final second with zero wind "
+    "and zero residual sway in hair, capes, sleeves, or fabric."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -282,8 +293,8 @@ def test_transport_batch_rejects_global_failures(tmp_path, response, reason):
 def test_video_cli_maps_flow_modes_and_preserves_verified_clip_on_guard_error(
     tmp_path, monkeypatch, flow_cli, capsys, mode,
 ):
-    first = still(tmp_path / "start.png")
-    end = still(tmp_path / "end.png")
+    first = still(tmp_path / "start.png", size=(96, 96))
+    end = still(tmp_path / "end.png", size=(96, 96))
     output = tmp_path / "clip.mp4"
     report = tmp_path / "clip.report.json"
     inputs = ["--reference", str(first)] if mode == "references" else ["--image", str(first)]
@@ -296,7 +307,7 @@ def test_video_cli_maps_flow_modes_and_preserves_verified_clip_on_guard_error(
 
     monkeypatch.setattr(framing_guard, "check_first_frame_scale", guard)
     assert cli.main(["video", "--provider", "ego-flow", "--prompt", "motion", "--duration", "2",
-                     "--resolution", "360p", "--out", str(output), "--report", str(report), *inputs]) == 0
+                     "--no-audio", "--resolution", "360p", "--out", str(output), "--report", str(report), *inputs]) == 0
     call, = flow_cli
     assert option(call, "--model") == "omni-1.2" and option(call, "--duration") == "3"
     assert option(call, "--aspect") == "16:9" and option(call, "--resolution") == "360p"
@@ -309,6 +320,11 @@ def test_video_cli_maps_flow_modes_and_preserves_verified_clip_on_guard_error(
     data = json.loads(report.read_text())
     assert data["provider"] == "ego-flow" and data["request_id"] == "workflow-one"
     assert data["auth_source"] == "ego-lite-login" and data["extra"]["project_id"] == PROJECT
+    assert data["prompt"] == option(call, "--prompt")
+    expected_prompt = f"motion {OMNI_SILENT_PROMPT}"
+    if mode == "references":
+        expected_prompt += f" {OMNI_REFERENCE_HOLD_PROMPT}"
+    assert data["prompt"] == expected_prompt
     if mode != "references":
         assert "synthetic framing failure" in err and "framing_guard" in data["extra"]
     assert output.read_bytes() == MP4
@@ -323,8 +339,59 @@ def test_video_model_env_resolution_and_explicit_alias(tmp_path, monkeypatch, fl
     assert cli.main(argv) == 0
     assert option(flow_cli[-1], "--model") == "veo-fast" and option(flow_cli[-1], "--aspect") == "9:16"
     assert "--resolution" not in flow_cli[-1]
+    assert option(flow_cli[-1], "--prompt") == "motion"
     assert cli.main([*argv, "--model", "omni 1.1 flash"]) == 0
     assert option(flow_cli[-1], "--model") == "omni-1.1" and option(flow_cli[-1], "--resolution") == "720p"
+    assert option(flow_cli[-1], "--aspect") == "9:16"
+    assert option(flow_cli[-1], "--prompt") == f"motion {OMNI_SILENT_PROMPT}"
+
+
+def test_flow_video_aspects():
+    assert ego_flow_video.VIDEO_ASPECT_RATIOS == ("16:9", "9:16")
+
+
+@pytest.mark.parametrize("model", ["omni-1.2", "omni-1.1"])
+def test_silent_omni_prompt_adds_complete_constraints_once(model):
+    prompt = "The figure raises one arm."
+    adapted = ego_flow_video.adapt_prompt(prompt, model=model)
+    assert adapted == f"{prompt} {OMNI_SILENT_PROMPT}"
+    assert ego_flow_video.adapt_prompt(adapted, model=model) == adapted
+    reference_prompt = ego_flow_video.adapt_prompt(adapted, model=model, reference_only=True)
+    assert reference_prompt == f"{adapted} {OMNI_REFERENCE_HOLD_PROMPT}"
+    assert ego_flow_video.adapt_prompt(reference_prompt, model=model, reference_only=True) == reference_prompt
+
+
+@pytest.mark.parametrize("model,generate_audio", [
+    ("omni-1.2", True), ("omni-1.1", True), ("veo-lite", False), ("veo-fast", False), ("veo-quality", False),
+])
+def test_audio_and_veo_prompts_are_preserved(model, generate_audio):
+    prompt = "The figure raises one arm.\n"
+    assert ego_flow_video.adapt_prompt(prompt, model=model, generate_audio=generate_audio, reference_only=True) == prompt
+
+
+@pytest.mark.parametrize("audio_flag", ["--no-audio", "--audio"])
+def test_video_cli_keeps_side_direction_and_omni_constraints(tmp_path, monkeypatch, flow_cli, audio_flag):
+    first = still(tmp_path / "start.png")
+    output = tmp_path / "clip.mp4"
+    report = tmp_path / "clip.report.json"
+    prepared = output.with_suffix(".facing.png")
+
+    def prepare(image, target, *, facing, **kwargs):
+        assert image == first and target == prepared and facing == "left"
+        target.write_bytes(image.read_bytes())
+        return {"requested": facing}
+
+    monkeypatch.setattr(ego_flow_video.facing_mod, "prepare_still", prepare)
+    monkeypatch.setattr(framing_guard, "check_first_frame_scale", lambda *args: {"checked": True, "passed": True})
+    assert cli.main(["video", "--provider", "ego-flow", "--prompt", "motion", "--image", str(first),
+                     "--direction", "side", "--facing", "left", audio_flag,
+                     "--out", str(output), "--report", str(report)]) == 0
+    call, = flow_cli
+    assert option(call, "--start-frame") == str(prepared)
+    prompt = option(call, "--prompt")
+    assert "The subject stays in exact side view, facing left. No turning around." in prompt
+    assert prompt.endswith(OMNI_SILENT_PROMPT) == (audio_flag == "--no-audio")
+    assert json.loads(report.read_text())["prompt"] == prompt
 
 
 @pytest.mark.parametrize("inputs,options,reason", [
@@ -335,6 +402,9 @@ def test_video_model_env_resolution_and_explicit_alias(tmp_path, monkeypatch, fl
     ("start", {"resolution": "1080p"}, "720p"),
     ("start", {"model": "veo-lite", "resolution": "1080p"}, "resolution"),
     ("start", {"model": "veo-lite", "duration": 5}, "duration"),
+    ("start", {"aspect_ratio": "1:1"}, "aspect"),
+    ("start", {"aspect_ratio": "4:3"}, "aspect"),
+    ("start", {"aspect_ratio": "3:4"}, "aspect"),
     ("start", {"aspect_ratio": "2:3"}, "aspect"),
     ("refs", {"model": "veo-quality"}, "ref"),
     ("start", {"model": "unknown"}, "model"),
@@ -508,10 +578,15 @@ def test_video_set_batches_clips_and_retries_only_missing_items(
     tasks = calls[0]
     assert {task["id"] for task in tasks} == {"front-idle", "front-attack"}
     attack = next(task for task in tasks if task["id"] == "front-attack")
-    assert attack["endFrame"] == str(end) and attack["duration"] == 3
     attack_dir = root / "front-attack"
+    assert attack["startFrame"] == str(attack_dir / "canvas.png")
+    assert attack["endFrame"] == str(end) and attack["duration"] == 3
+    assert "refs" not in attack
+    assert attack["prompt"].endswith(OMNI_SILENT_PROMPT)
     report = json.loads((attack_dir / "clip.report.json").read_text())
     assert report["kind"] == "sprite-gen-video-report" and report["prompt"] == attack["prompt"]
+    assert report["mode"] == video.MODE_FIRST_LAST
+    assert report["inputs"] == {"image": attack["startFrame"], "last_frame": str(end)}
     assert report["end_frame_sha256"] == hashlib.sha256(end.read_bytes()).hexdigest()
     assert report["extra"]["workflow_id"] == "workflow-front-attack"
     assert report["auth_source"] == "ego-lite-login"
@@ -532,6 +607,77 @@ def test_video_set_batches_clips_and_retries_only_missing_items(
     assert canvas_calls.count("front-attack") == 1
     assert cli.main(argv) == 0 and len(calls) == 2
     assert "ego-flow: submitting" not in capsys.readouterr().err
+
+
+def test_video_set_flow_default_framing_and_reference_only_clips(tmp_path, monkeypatch, video_postprocess):
+    root = tmp_path / "set"
+    first = still(tmp_path / "base.png", size=(96, 96))
+    calls = []
+    cuts = {}
+    postprocess_loop = batch.loop_mod.run_loop
+
+    def redraw(*args, **kwargs):
+        pytest.fail("Default Flow walk must not request an extra still")
+
+    def loop(frames_dir, out, **kwargs):
+        cuts[out.parent.name] = kwargs["cycle_mode"]
+        return postprocess_loop(frames_dir, out, **kwargs)
+
+    def run(tasks, **kwargs):
+        calls.append({task["id"]: task for task in tasks})
+        for task in tasks:
+            Path(task["out"]).write_bytes(MP4)
+        return {"projectId": PROJECT, "jobs": [job(task["id"], model=task["model"]) for task in tasks]}
+
+    monkeypatch.setenv(higgsfield_video.MODEL_ENV, "magi_2")
+    monkeypatch.setattr(batch, "walk_start_still", redraw)
+    monkeypatch.setattr(batch.loop_mod, "run_loop", loop)
+    monkeypatch.setattr(ego_flow, "run_batch", run)
+    hold_motion = "The figure lowers both arms and remains in its final pose."
+    return_motion = "The figure raises one arm and lowers it again."
+    argv = ["video-set", "--provider", "ego-flow", "--base", f"front={first}", "--out-dir", str(root),
+            "--states", "idle,walk,attack,death,collapse,salute", "--play", "collapse=once-hold",
+            "--motion", f"collapse={hold_motion}", "--play", "salute=once-return", "--motion", f"salute={return_motion}"]
+    assert cli.main(argv) == 0
+    tasks, = calls
+    assert set(tasks) == {f"front-{state}" for state in ("idle", "walk", "attack", "death", "collapse", "salute")}
+    set_report = json.loads((root / "set.report.json").read_text())
+    summaries = {item["item"]: item["clip"] for item in set_report["items"]}
+    for item, task in tasks.items():
+        canvas = root / item / "canvas.png"
+        canvas_report = json.loads(canvas.with_suffix(".report.json").read_text())
+        report = json.loads((canvas.parent / "clip.report.json").read_text())
+        assert report["prompt"] == task["prompt"]
+        assert canvas_report["key_rgb"] == [0, 255, 0]
+        assert canvas_report.get("bottom_pad", 0) == 0
+        if item in {"front-death", "front-collapse"}:
+            assert task["refs"] == [str(canvas)]
+            assert summaries[item]["refs"] == task["refs"]
+            assert "startFrame" not in task and "endFrame" not in task
+            assert report["mode"] == video.MODE_REFERENCE
+            assert report["inputs"] == {"reference_images": [str(canvas)]}
+            assert task["prompt"].endswith(f"{OMNI_SILENT_PROMPT} {OMNI_REFERENCE_HOLD_PROMPT}")
+        else:
+            assert task["startFrame"] == task["endFrame"] == str(canvas)
+            assert "refs" not in task
+            assert task["prompt"].endswith(OMNI_SILENT_PROMPT)
+        if item in {"front-idle", "front-walk"}:
+            assert canvas_report["shape"] == "wide" and task["aspect"] == "16:9"
+            width, height = canvas_report["canvas"]
+            assert width == round(height * 16 / 9)
+        if item == "front-attack":
+            assert canvas_report["headroom"] == batch.canvas_mod.profile_for("attack").headroom
+            assert batch.HOLD_TEXT["attack"] in task["prompt"]
+    assert hold_motion in tasks["front-collapse"]["prompt"]
+    assert batch.RETURN_TEXT in tasks["front-salute"]["prompt"]
+    assert cuts["front-walk"] == "auto" and cuts["front-salute"] == "once-return"
+    assert cuts["front-death"] == cuts["front-collapse"] == "once"
+
+    monkeypatch.setenv(ego_flow_video.MODEL_ENV, "Omni 1.2 Flash")
+    assert cli.main(argv) == 0
+    assert len(calls) == 1
+    report = json.loads((root / "set.report.json").read_text())
+    assert {item["item"] for item in report["items"] if item["ok"] and item["clip"]["reused"]} == set(tasks)
 
 
 def test_video_set_preparation_failure_is_isolated(tmp_path, monkeypatch, video_postprocess):
@@ -578,7 +724,7 @@ def test_video_set_keeps_success_when_redraw_asks_about_codex(tmp_path, monkeypa
     monkeypatch.setattr(ego_flow, "run_batch", run)
     with pytest.raises(CodexUnavailableAsk) as asked:
         cli.main(["video-set", "--base", f"front={first}", "--states", "attack,walk",
-                  "--out-dir", str(root), "--start-gap", "0"])
+                  "--out-dir", str(root), "--start-gap", "0", "--walk-start", "redraw"])
     assert asked.value.code == 75
     assert asked.value.question["choices"]["grok"] == "--still-provider grok"
     report = json.loads((root / "set.report.json").read_text())

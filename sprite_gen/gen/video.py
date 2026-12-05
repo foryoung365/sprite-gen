@@ -1156,7 +1156,14 @@ def _build_resume_parser() -> argparse.ArgumentParser:
 
 
 def run(**kwargs: object) -> int:
-    return _run(namespace_from_kwargs(_build_parser(), kwargs))
+    from . import higgsfield_video
+
+    args = namespace_from_kwargs(_build_parser(), kwargs)
+    provider = args.provider or os.environ.get(higgsfield_video.PROVIDER_ENV, "").strip()
+    if provider == PROVIDER_EGO_FLOW:
+        # Both audio flags share a destination. Keep the value parsed by the CLI.
+        args.generate_audio = kwargs.get("generate_audio")
+    return _run(args)
 
 
 def run_extend(**kwargs: object) -> int:

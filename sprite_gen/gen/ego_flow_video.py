@@ -13,14 +13,26 @@ from sprite_gen.video import facing as facing_mod
 
 from . import ego_flow, prompt_parts, video
 from .base import PROVIDER_EGO_FLOW
-from .ego_flow_provider import ASPECT_RATIOS, EgoFlowProvider
+from .ego_flow_provider import EgoFlowProvider
 from .higgsfield_video import _nearest_aspect_ratio
 
 MODEL_ENV = "SPRITE_GEN_EGO_FLOW_VIDEO_MODEL"
 DEFAULT_MODEL = "omni-1.2"
+VIDEO_ASPECT_RATIOS = ("16:9", "9:16")
 TIMEOUT_SECONDS = 1800
 _OMNI_RESOLUTIONS = ("720p", "360p")
 _VEO_DURATIONS = (4, 6, 8)
+_OMNI_SILENT_PROMPT = (
+    "Completely silent video with no audio, no voice, no sound effects, and no music. "
+    "Maintain the exact facing direction throughout with no turning around or horizontal flipping. "
+    "No extra particles, no glowing shapes, no flashes, no motion lines, no floating graphics, "
+    "and no added objects of any kind."
+)
+_OMNI_REFERENCE_HOLD_PROMPT = (
+    "Starting directly from the exact pose and framing shown in the reference image, "
+    "hold the final pose completely motionless during the final second with zero wind "
+    "and zero residual sway in hair, capes, sleeves, or fabric."
+)
 
 # Model names and limits from ego-flow/src/schema.mjs.
 VIDEO_MODELS = {
@@ -43,6 +55,17 @@ def model_for(request: video.VideoRequest) -> str:
         if name == model or name == config["name"].lower():
             return model
     raise SystemExit(f"video: ego-flow: unsupported model {explicit!r}; expected one of {', '.join(VIDEO_MODELS)}")
+
+
+def adapt_prompt(prompt: str, *, model: str, generate_audio: bool = False, reference_only: bool = False) -> str:
+    """Add the constraints for a silent Omni clip once."""
+    if not model.startswith("omni-") or generate_audio:
+        return prompt
+    if _OMNI_SILENT_PROMPT not in prompt:
+        prompt = f"{prompt} {_OMNI_SILENT_PROMPT}"
+    if reference_only and _OMNI_REFERENCE_HOLD_PROMPT not in prompt:
+        prompt = f"{prompt} {_OMNI_REFERENCE_HOLD_PROMPT}"
+    return prompt
 
 
 def spec_for(request: video.VideoRequest, image: Path | None, last_frame: Path | None,
@@ -82,12 +105,14 @@ def spec_for(request: video.VideoRequest, image: Path | None, last_frame: Path |
 
     aspect = request.aspect_ratio
     if aspect is None:
-        aspect = _nearest_aspect_ratio(image or (references[0] if references else None), ASPECT_RATIOS)
-    elif aspect not in ASPECT_RATIOS:
-        raise SystemExit(f"video: ego-flow: --aspect-ratio must be one of {', '.join(ASPECT_RATIOS)}, got {aspect!r}")
+        aspect = _nearest_aspect_ratio(image or (references[0] if references else None), VIDEO_ASPECT_RATIOS)
+    elif aspect not in VIDEO_ASPECT_RATIOS:
+        raise SystemExit(f"video: ego-flow: --aspect-ratio must be one of {', '.join(VIDEO_ASPECT_RATIOS)}, got {aspect!r}")
     if duration != request.duration:
         print(f"[video] ego-flow: duration {request.duration}s raised to minimum {min_dur}s for {model}", file=sys.stderr)
-    return {"prompt": request.prompt, "model": model, "aspect": aspect, "duration": duration,
+    prompt = adapt_prompt(request.prompt, model=model, generate_audio=request.generate_audio,
+                          reference_only=bool(references and image is None and last_frame is None))
+    return {"prompt": prompt, "model": model, "aspect": aspect, "duration": duration,
             "resolution": resolution, "start_frame": image, "end_frame": last_frame, "refs": tuple(references)}
 
 
@@ -176,7 +201,8 @@ def generate_video(request: video.VideoRequest) -> video.VideoResult:
         corrected = out.with_suffix(".facing.png")
         facing_report = facing_mod.prepare_still(image, corrected, facing=request.facing, fix=request.facing_fix,
                                                  vision=EgoFlowProvider())
-        spec.update(start_frame=corrected, prompt=parts.text)
+        prompt = adapt_prompt(parts.text, model=spec["model"], generate_audio=request.generate_audio)
+        spec.update(start_frame=corrected, prompt=prompt)
 
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="sprite-gen-ego-flow-video-") as workdir:

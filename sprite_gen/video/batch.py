@@ -777,7 +777,7 @@ def run_item(
     body_height: int | None = None,
     fit: str = "state",
     decontam: str = frames_mod.DECONTAM_DEFAULT,
-    walk_start: str = "redraw",
+    walk_start: str | None = None,
     redraw_runner: Callable[..., int] = run_redraw_cli,
     still_provider: str | None = None,
     handed: list[Handed] | None = None,
@@ -814,6 +814,8 @@ def run_item(
         raise SystemExit("video-set: --end-frame requires a once-hold item (a non-loop state, or --play once-hold)")
     if mode == play_mod.ONCE_HOLD and (fit == "tight" or anchor not in (None, "none")):
         raise SystemExit("video-set: non-loop states need --fit state and --anchor none to preserve the terminal pose")
+    if walk_start is None:
+        walk_start = "as-given" if _defer_clip else "redraw"
     if walk_start not in WALK_START_MODES:
         raise SystemExit(f"video-set: --walk-start must be one of {', '.join(WALK_START_MODES)}")
     if anchor == "motion-auto" and not loop_mod.profile_for(state).gait:
@@ -830,7 +832,13 @@ def run_item(
     if motion is not None:
         result["motion"] = motion
     lifetime = mode == play_mod.LIFETIME
-    pins = pins_last_frame(state, direction, play)
+    ego_flow_pinned = _defer_clip and not lifetime and mode != play_mod.ONCE_HOLD
+    ego_flow_refs = bool(_defer_clip and not lifetime and mode == play_mod.ONCE_HOLD and end_frame is None)
+    pins = ego_flow_pinned or pins_last_frame(state, direction, play)
+    effective_shape = shape
+    if _defer_clip and not lifetime and shape is None and fit != "tight":
+        if canvas_mod.profile_for(state).shape != canvas_mod.SHAPE_WIDE:
+            effective_shape = canvas_mod.SHAPE_WIDE
     if direction in handed_mod.LATERAL_VIEWS:
         result["turned"] = facing
 
@@ -918,7 +926,8 @@ def run_item(
         item_dir.mkdir(parents=True, exist_ok=True)
         prompt_key = key if key in ("green", "magenta", "white") else ("magenta" if uses_magi2(pins=pins, end_frame=end_frame) else "green")
         parts = clip_prompt_parts(direction, state, character, facing=facing, motion=motion, handed=handed,
-                                  body_plan=body_plan, play=play, fix=fix, key=prompt_key)
+                                  body_plan=body_plan, play=play, fix=fix, key=prompt_key,
+                                  **({"pinned": True} if ego_flow_pinned else {}))
         prompt = parts.text
         if parts.notes:
             result["prompt_notes"] = parts.notes
@@ -933,6 +942,15 @@ def run_item(
         end_digest = hashlib.sha256(end_frame.read_bytes()).hexdigest() if end_frame is not None else None
         clip = item_dir / "clip.mp4"
         clip_report = item_dir / "clip.report.json"
+        if _defer_clip:
+            from sprite_gen.gen import ego_flow_video, video
+
+            flow_model = ego_flow_video.model_for(video.VideoRequest(
+                image=None, prompt=prompt, out=clip, duration=duration, resolution=resolution,
+                generate_audio=False, reference_images=[base],
+            ))
+            prompt = ego_flow_video.adapt_prompt(prompt, model=flow_model, generate_audio=False,
+                                                 reference_only=ego_flow_refs)
         reuse_clip = clip.exists() and clip_report.exists() and not force
         if reuse_clip:
             try:
@@ -988,6 +1006,7 @@ def run_item(
             env_model = (os.environ.get(higgsfield_video.MODEL_ENV) or "").strip()
             auto_magenta = (
                 not lifetime
+                and not _defer_clip
                 and key != "white"
                 and uses_magi2(pins=pins, end_frame=end_frame)
                 and (video_runner is run_video_cli or env_model in higgsfield_video.MAGI2_MODELS)
@@ -1004,7 +1023,7 @@ def run_item(
                         canvas_extra["target_key"] = key
             elif not lifetime and key == "white":
                 canvas_extra["key"] = key
-            canvas_report = canvas_mod.run_canvas(still, canvas_png, state=effect.STATE if lifetime else state, shape=shape, facing=facing if direction not in ("front", "back") else "right", headroom=None, lead=None, report_path=canvas_report_path, fit=fit, view=direction, **canvas_extra)
+            canvas_report = canvas_mod.run_canvas(still, canvas_png, state=effect.STATE if lifetime else state, shape=effective_shape, facing=facing if direction not in ("front", "back") else "right", headroom=None, lead=None, report_path=canvas_report_path, fit=fit, view=direction, **canvas_extra)
             if facing_report is not None:
                 canvas_report["facing_check"] = facing_report
                 atomic_write_text(canvas_report_path, json.dumps(canvas_report, ensure_ascii=False, indent=2) + "\n")
@@ -1035,16 +1054,19 @@ def run_item(
                         raise SystemExit("video-set: end frame must match the start canvas size and background key")
                 pin = {"last_frame": end_frame}
             if _defer_clip:
-                from sprite_gen.gen import ego_flow_video, video
-
+                image = None if ego_flow_refs else canvas_png
+                references = [canvas_png] if ego_flow_refs else []
                 last_frame = video._resolved(pin.get("last_frame"))
-                request = video.VideoRequest(image=canvas_png, prompt=prompt, out=clip, duration=duration,
-                                             resolution=resolution, generate_audio=False, last_frame=last_frame)
+                request = video.VideoRequest(image=image, prompt=prompt, out=clip, duration=duration,
+                                             resolution=resolution, generate_audio=False, last_frame=last_frame,
+                                             reference_images=references, model=flow_model)
                 video._validate(request, provider=PROVIDER_EGO_FLOW)
-                spec = ego_flow_video.spec_for(request, canvas_png, last_frame, [])
+                spec = ego_flow_video.spec_for(request, image, last_frame, references)
                 download = item_dir / ".ego-flow-clip.mp4"
                 task = ego_flow_video.build_batch_task(item, spec, download)
                 result["clip"] = {"duration": duration, "last_frame": str(end_frame) if end_frame is not None else pins}
+                if references:
+                    result["clip"]["refs"] = [str(path) for path in references]
                 return _PreparedItem(result, finish,
                                      _ClipJob(request, spec, task, download, end_digest, time.monotonic()))
             attempts = [video_runner(canvas_png, prompt, clip, clip_report, duration=duration, resolution=resolution,
@@ -1361,7 +1383,7 @@ def run_set(
     align_cycles: str = "auto",
     align_between: str = align_mod.DEFAULT_BETWEEN,
     interpolate: Any = None,
-    walk_start: str = "redraw",
+    walk_start: str | None = None,
     redraw_runner: Callable[..., int] = run_redraw_cli,
     still_provider: str | None = None,
     handed: list[Handed] | None = None,
@@ -1679,7 +1701,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fit", choices=canvas_mod.FITS, default="state", help="state: each state's room for the motion (default); tight: no room, the subject fills the frame and a motion that leaves it is clipped (use with --body-height at a low --resolution)")
     parser.add_argument("--body-height", type=int, default=None, help="scale every state's loop so the standing height is this many px (video-loop --body-height): one value for the whole set keeps the character the same size across states")
     parser.add_argument("--decontam", choices=frames_mod.DECONTAM_MODES, default=frames_mod.DECONTAM_DEFAULT, help="passed to video-frames: auto (default) re-explains key-tinted edges with the subject's own colours where it applies; palette demands it; off keeps the matte as it is")
-    parser.add_argument("--walk-start", choices=WALK_START_MODES, default="redraw", help="redraw (default): a front or back walk films from its base still redrawn mid-step (one image generation, `sprite-gen gen --ref base`, kept as walk-start.png) — from a standing still the clip model walks askew; as-given: film from the base still itself")
+    parser.add_argument("--walk-start", choices=WALK_START_MODES, default=None,
+                        help="as-given (default for ego-flow) films from the base still. redraw (default for other "
+                             "providers) generates a mid-step still for a front or back walk and keeps it as walk-start.png.")
     parser.add_argument("--still-provider", help="image provider for the mid-step redraw (default: sprite-gen gen's own default; "
                         "a codex that cannot run there asks, and the set stops with the question)")
     parser.add_argument("--align-cycles", choices=ALIGN_MODES, default="auto", help="auto (default): after the loops are cut, every walk/run filmed in two or more directions is resampled to the set's median cycle length and turned to start on a foot strike (video-cycle-align; RIFE makes only the frames between source frames — where no RIFE is installed the alignment is skipped with a warning and recorded); off: each loop keeps its own length")
@@ -1758,7 +1782,8 @@ def _run_cli(kwargs: dict[str, object], *, flow: bool) -> int:
         body_height=(int(kwargs["body_height"]) if kwargs.get("body_height") else None), fit=str(kwargs.get("fit") or "state"),
         decontam=str(kwargs.get("decontam") or frames_mod.DECONTAM_DEFAULT), align_cycles=str(kwargs.get("align_cycles") or "auto"),
         align_between=str(kwargs.get("align_between") or align_mod.DEFAULT_BETWEEN),
-        walk_start=str(kwargs.get("walk_start") or "redraw"), still_provider=kwargs.get("still_provider"),  # type: ignore[arg-type]
+        walk_start=str(kwargs["walk_start"]) if kwargs.get("walk_start") else None,
+        still_provider=kwargs.get("still_provider"),  # type: ignore[arg-type]
         handed=handed_mod.parse_all(list(kwargs.get("handed") or [])) or None,  # type: ignore[arg-type]
         align_feet=align_mod.parse_feet(list(kwargs.get("align_foot") or []), prog="video-set", flag="--align-foot"),
         body_plan=body_mod.parse_all(list(kwargs.get("body_plan") or [])) or None,  # type: ignore[arg-type]
