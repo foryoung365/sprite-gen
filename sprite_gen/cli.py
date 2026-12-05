@@ -39,6 +39,7 @@ from sprite_gen.video import source as video_source
 from sprite_gen.video import rife_install
 from sprite_gen.video import face_bake, face_pack
 from sprite_gen.effects import breathe, recolor, shadow
+from sprite_gen.frames import normals
 from sprite_gen.scene import render, inspect_scene
 from sprite_gen.serve import serve_compose, serve_curation
 from sprite_gen.spec import migrate_breathe, migrate_request
@@ -226,6 +227,7 @@ COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None], Callab
     "sound": ("Generate a named game sound or instrumental music with browser audio exports.", sound.add_arguments, sound.run),
     "background-tile": ("Quilt a repeating RGBA background and measure its join.", tile.add_arguments, tile.run),
     "shadow": ("Project silhouette shadows from any supported asset.", shadow.add_arguments, shadow.run),
+    "normal-map": ("Generate local tangent-space normal maps (_n.png) for 2D sprites.", normals.add_arguments, normals.run),
     "inspect-sprite": ("Inspect sprite sequence integrity and motion.", accept_sprite.add_arguments, accept_sprite.run_cli),
     "inspect-action-colors": ("Measure labeled material color consistency across actions.", accept_colors.add_arguments, accept_colors.run_cli),
     "inspect-lineup": ("Compare normalized sprite silhouettes and palettes.", accept_lineup.add_arguments, accept_lineup.run_cli),
