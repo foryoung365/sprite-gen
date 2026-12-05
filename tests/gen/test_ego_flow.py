@@ -96,6 +96,7 @@ def flow_cli(monkeypatch):
         return completed(command, jobs=[{**job(model=model), "outputs": [str(out)]}])
 
     monkeypatch.setattr(ego_flow.subprocess, "run", run)
+    monkeypatch.setattr(video, "read_held", lambda clip: {"read": False, "why": "synthetic clip"})
     return calls
 
 
