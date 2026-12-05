@@ -30,7 +30,7 @@ def _number(value, name, low, high):
 
 def load(path, max_bytes):
     path = Path(path).resolve()
-    value = json.loads(path.read_text())
+    value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict) or value.get('kind') != KIND or value.get('version') != playback.VERSION:
         raise ValueError('audio source must be a sprite-gen-sound version 2 manifest')
     if value.get('audio_kind') not in AUDIO_KINDS or type(value.get('loop')) is not bool:

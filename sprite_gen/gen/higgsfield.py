@@ -113,8 +113,11 @@ def call(args: list[str], *, timeout: float, run: Run | None = None) -> subproce
     command = [program, *args, "--json"]
     try:
         # Late-bound, so a test that monkeypatches subprocess.run is followed.
-        return (run or subprocess.run)(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   env=provider_subprocess_env(), timeout=timeout, stdin=subprocess.DEVNULL)
+        if run is not None:
+            return run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=provider_subprocess_env(), timeout=timeout, stdin=subprocess.DEVNULL)
+        return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env=provider_subprocess_env(), timeout=timeout, stdin=subprocess.DEVNULL)
     except FileNotFoundError as exc:
         raise HiggsfieldError(f"higgsfield: the `{BINARY}` CLI is not on PATH; install it and "
                               f"{LOGIN_HINT}") from exc

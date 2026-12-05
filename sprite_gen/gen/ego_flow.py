@@ -108,7 +108,7 @@ def _settings_args(args: list[str]) -> list[str]:
 def _transport_lock():
     # Separate invocations may share a TaskSpace and its primary composer tab.
     path = Path(tempfile.gettempdir()) / "sprite-gen-ego-flow.lock"
-    with path.open("a") as handle:
+    with path.open("a", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         yield
 
@@ -121,9 +121,11 @@ def call(args: list[str], *, timeout: float, run: Run | None = None,
     try:
         command += [*args, *_settings_args(args)]
         with _transport_lock() if use_lock and os.name == "posix" else nullcontext():
-            return (run or subprocess.run)(command, capture_output=True, text=True, encoding="utf-8",
-                                           errors="replace", env=provider_subprocess_env(), timeout=timeout,
-                                           stdin=subprocess.DEVNULL)
+            if run is not None:
+                return run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=provider_subprocess_env(), timeout=timeout, stdin=subprocess.DEVNULL)
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  env=provider_subprocess_env(), timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as exc:
         raise EgoFlowError(f"{BINARY}: {args[0]} timed out after {timeout:g}s") from exc
     except FileNotFoundError as exc:
