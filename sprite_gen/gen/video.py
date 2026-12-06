@@ -51,6 +51,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -459,28 +460,35 @@ def read_held(clip: Path) -> dict[str, Any]:
     except (ValueError, KeyError, IndexError, TypeError):
         return {"read": False, "why": f"ffprobe found no video stream ({probe.stderr.strip()[:200] or 'no answer'})"}
     size = width * height * 4
-    proc = subprocess.Popen([ffmpeg, "-v", "error", "-nostdin", "-i", str(clip), "-map", "0:v:0", "-f", "rawvideo",
-                             "-pix_fmt", "rgba", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    same: list[bool] = []
-    background = None
-    previous = None
-    subject = False
-    assert proc.stdout is not None
-    while len(data := proc.stdout.read(size)) == size:
-        rgba = np.frombuffer(data, np.uint8).reshape(height, width, 4).copy()
-        if previous is None:
-            background = _background(rgba)
-        if background is not None:
-            off = np.abs(rgba[..., :3].astype(np.float32) / 255 - np.asarray(background, np.float32)).max(axis=-1)
-            rgba[off <= BACKGROUND_TOL, 3] = 0
-        subject = subject or bool(rgba[..., 3].any())
-        frame = Image.fromarray(rgba, "RGBA")
-        if previous is not None:
-            same.append(held_fill.same_steps([previous, frame])[0])
-        previous = frame
-    error = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
-    if proc.wait() != 0 or previous is None:
-        return {"read": False, "why": f"ffmpeg could not read its frames ({error[:200] or 'no frame'})"}
+    if width <= 0 or height <= 0:
+        return {"read": False, "why": "ffprobe reported an empty frame"}
+    # Keep diagnostics off the frame pipe: damaged clips can fill stderr before producing another frame.
+    command = [ffmpeg, "-v", "error", "-nostdin", "-noautorotate", "-i", str(clip), "-map", "0:v:0",
+               "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=diagnostics
+    ) as proc:
+        same: list[bool] = []
+        background = None
+        previous = None
+        subject = False
+        assert proc.stdout is not None
+        while len(data := proc.stdout.read(size)) == size:
+            rgba = np.frombuffer(data, np.uint8).reshape(height, width, 4).copy()
+            if previous is None:
+                background = _background(rgba)
+            if background is not None:
+                off = np.abs(rgba[..., :3].astype(np.float32) / 255 - np.asarray(background, np.float32)).max(axis=-1)
+                rgba[off <= BACKGROUND_TOL, 3] = 0
+            subject = subject or bool(rgba[..., 3].any())
+            frame = Image.fromarray(rgba, "RGBA")
+            if previous is not None:
+                same.append(held_fill.same_steps([previous, frame])[0])
+            previous = frame
+        if proc.wait() != 0 or previous is None or data:
+            diagnostics.seek(0)
+            error = diagnostics.read(200).decode("utf-8", "replace").strip()
+            return {"read": False, "why": f"ffmpeg could not read its frames ({error or 'incomplete frame'})"}
     n = len(same) + 1
     if not subject:
         # Two frames of the canvas alone are one picture to the rule: read so, a clip of nothing would be one long hold
@@ -1173,6 +1181,16 @@ def _read_prompt(args: argparse.Namespace) -> str:
     return (prompt or "").strip()
 
 
+def record_held(result: VideoResult, *, verb: str) -> None:
+    # The clip as published, read for a picture shown again (docs/loop-repair.md section 7): named, never changed.
+    try:
+        result.held = read_held(result.out)
+    except OSError as exc:
+        result.held = {"read": False, "why": str(exc)}
+    for line in held_lines(result.out, result.held):
+        print(f"{verb}: warning: {line}", file=sys.stderr)
+
+
 def _publish_report(args: argparse.Namespace, make: Callable[[], VideoResult], *, reads: dict[str, Path] | None = None,
                     verb: str | None = None) -> int:
     report_path = Path(args.report).expanduser().resolve() if args.report else None
@@ -1187,10 +1205,7 @@ def _publish_report(args: argparse.Namespace, make: Callable[[], VideoResult], *
         if report_path is not None:
             atomic_write_text(report_path, json.dumps(unfinished.to_dict(), ensure_ascii=False, indent=2) + "\n")
         raise
-    # The clip as published, read for a picture shown again (docs/loop-repair.md section 7): named, never changed.
-    result.held = read_held(result.out)
-    for line in held_lines(result.out, result.held):
-        print(f"{verb or 'video'}: warning: {line}", file=sys.stderr)
+    record_held(result, verb=verb or "video")
     payload = result.to_dict()
     if report_path is not None:
         atomic_write_text(report_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

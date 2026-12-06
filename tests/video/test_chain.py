@@ -496,6 +496,107 @@ def test_a_chain_never_writes_over_what_it_reads(tmp_path):
         chain.make_chain([f"one={d}:0:3"], d, key="green", interpolate=between())
 
 
+@pytest.mark.parametrize("name", ["0000.png", "frames.report.json"])
+def test_report_cannot_replace_an_input_file(tmp_path, name):
+    source = clip(tmp_path, "source", key="green")
+    target = (source if name.endswith(".json") else source / "keyed") / name
+    before = target.read_bytes()
+    with pytest.raises(SystemExit, match="video-chain.*--report"):
+        make(tmp_path, [f"one={source}:0:3"], report_path=target)
+    assert target.read_bytes() == before
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("folder", ["keyed", "keyed.refused"])
+@pytest.mark.parametrize("relative", [".", "frame-0001.png"])
+def test_report_cannot_share_the_frame_outputs(tmp_path, folder, relative):
+    source = clip(tmp_path, "source")
+    out = tmp_path / "out"
+    old = out / ("keyed.refused" if folder == "keyed" else "keyed") / "previous.png"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"previous run")
+    target = out / folder / relative
+    with pytest.raises(SystemExit, match="video-chain.*--report"):
+        make(tmp_path, [f"one={source}:0:3"], report_path=target)
+    assert old.read_bytes() == b"previous run"
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("different_parent_spelling", [False, True])
+def test_report_path_casing_obeys_the_filesystem(tmp_path, different_parent_spelling):
+    source = clip(tmp_path, "source")
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    alias = tmp_path / "PARENT"
+    if not alias.exists():
+        alias.mkdir()
+    out = parent / "new"
+    reported_out = alias / "NEW" if different_parent_spelling else out
+    target = reported_out / "KEYED" / "frame-0001.png"
+    if alias.samefile(parent):
+        with pytest.raises(SystemExit, match="video-chain.*--report"):
+            chain.make_chain([f"one={source}:0:3"], out, key="green", report_path=target)
+        assert not out.exists()
+        assert not target.exists()
+        assert list(parent.iterdir()) == []
+    else:
+        result = chain.make_chain([f"one={source}:0:3"], out, key="green", report_path=target)
+        assert result["exit"] == chain.EXIT_OK
+        assert json.loads(target.read_text())["status"] == "passed"
+        assert (out / "keyed" / target.name).read_bytes() == (source / "keyed" / "0000.png").read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["clip-path", "keyed-subdir", "frame", "report-path"])
+def test_links_cannot_connect_inputs_or_report_to_frame_outputs(tmp_path, kind):
+    source = clip(tmp_path, "source")
+    out = tmp_path / "out"
+    old = out / "keyed.refused"
+    old.mkdir(parents=True)
+    marker = old / "marker"
+    marker.write_bytes(b"previous run")
+    report = None
+    if kind == "clip-path":
+        piece = old / "clip-link"
+        piece.symlink_to(source, target_is_directory=True)
+    else:
+        piece = source
+        if kind == "keyed-subdir":
+            piece = tmp_path / "another-clip"
+            piece.mkdir()
+            (old / "clip-link").symlink_to(source / "keyed", target_is_directory=True)
+            (piece / "keyed").symlink_to(old / "clip-link", target_is_directory=True)
+        elif kind == "frame":
+            original = source / "keyed" / "0000.png"
+            original.rename(old / original.name)
+            original.symlink_to(old / original.name)
+        else:
+            report = old / "report-link"
+            report.symlink_to(tmp_path / "external.json")
+    with pytest.raises(SystemExit, match="video-chain.*keyed.refused"):
+        make(tmp_path, [f"one={piece}:0:3"], report_path=report)
+    assert marker.read_bytes() == b"previous run"
+
+
+def test_report_cannot_replace_a_hold_list_found_in_a_directory(tmp_path):
+    source = clip(tmp_path, "source")
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    target = lists / "empty.holds.json"
+    target.write_text('{"holds": []}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="video-chain.*--report"):
+        make(tmp_path, [f"one={source}:0:3"], holds=[lists], report_path=target)
+    assert target.read_text(encoding="utf-8") == '{"holds": []}'
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_chain_can_share_an_output_parent_and_use_a_separate_report(tmp_path):
+    source = clip(tmp_path, "source")
+    target = source / "analysis" / "chain.json"
+    out = chain.make_chain([f"one={source}:0:3"], source / "out", key="green", report_path=target)
+    assert out["exit"] == chain.EXIT_OK and Path(out["report"]) == target.resolve()
+    assert (source / "keyed" / "0000.png").is_file()
+
+
 # --- a reading of nothing --------------------------------------------------------------------------------------------
 
 def test_a_chain_that_draws_nothing_is_an_error_at_the_command_line_and_in_the_report(tmp_path):

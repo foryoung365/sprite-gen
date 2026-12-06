@@ -42,7 +42,7 @@ from typing import Any
 from PIL import Image
 
 from sprite_gen._deps import np
-from sprite_gen.spec.runio import atomic_write_text
+from sprite_gen.spec.runio import atomic_write_text, same_folder
 from sprite_gen.util.cli_kwargs import namespace_from_kwargs
 from sprite_gen.util.console import utf8_streams
 from sprite_gen.video import held_fill as held_fill_mod
@@ -199,8 +199,17 @@ def _ident(value: Any) -> str | None:
 
 def _log_rows(path: Path) -> list[dict[str, Any]]:
     """A log's lines, one a frame from 0; a log of none is nothing to read (`NothingRead`)."""
-    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
-    rows = [json.loads(line) for line in lines]
+    rows = []
+    for line_number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path}:{line_number}: {exc.msg}") from exc
+        if not isinstance(row, dict):
+            raise ValueError(f"{path}:{line_number}: a log line must be a JSON object")
+        rows.append(row)
     if not rows:
         raise NothingRead(f"{path}: no frame logged")
     return rows
@@ -239,15 +248,19 @@ def _log_cells(rows: Sequence[dict[str, Any]], keys: Sequence[str], path: Path) 
 
 # --- lists of holds meant ---------------------------------------------------------------------------------------------
 
+def hold_list_files(paths: Sequence[Path]) -> list[Path]:
+    files: list[Path] = []
+    for path in paths:
+        path = Path(path).expanduser()
+        files += sorted(path.rglob(f"*{LIST_SUFFIX}")) if path.is_dir() else [path]
+    return files
+
+
 def read_lists(paths: Sequence[Path]) -> list[dict[str, Any]]:
     """Every hold the lists name, each with its file: a file, or every *.holds.json under a folder. A hold without a
     reason, or whose frames are not from <= to, refuses the list."""
-    files: list[Path] = []
-    for path in paths:
-        path = Path(path)
-        files += sorted(path.rglob(f"*{LIST_SUFFIX}")) if path.is_dir() else [path]
     out = []
-    for file in files:
+    for file in hold_list_files(paths):
         data = json.loads(file.read_text(encoding="utf-8"))
         for h in (data or {}).get("holds") or []:
             if not isinstance(h.get("reason"), str) or not h["reason"].strip():
@@ -274,7 +287,9 @@ def strip_holds(meta: dict[str, Any], path: Path) -> list[dict[str, Any]]:
         reason = str(h.get("reason") or h.get("kind") or "").strip()
         if not reason or not isinstance(h.get("from"), int) or not isinstance(h.get("to"), int):
             raise ValueError(f"{path}: a hold of the strip without a reason or its cells")
-        out.append({"from": h["from"], "to": h["to"], "reason": reason, "kind": h.get("kind"), "file": str(path)})
+        # Hit-stop spans include the impact pose. Only its subsequent copies are intentional repeats.
+        first_repeat = h["from"] + 1 if h.get("kind") == "hit-stop" else h["from"]
+        out.append({"from": first_repeat, "to": h["to"], "reason": reason, "kind": h.get("kind"), "file": str(path)})
     return out
 
 
@@ -399,6 +414,10 @@ def _keyed(files: list[Path], folder: Path, key: str) -> list[Path]:
     return [folder / f.name for f in files]
 
 
+def _strip_image(source: Path) -> Path:
+    return source.with_suffix(".png")
+
+
 def load(source: Path, *, key: str | None, work: Path, frames: tuple[int, int | None] | None
          ) -> tuple[list[Image.Image], int, dict[str, Any]]:
     """The frames of `source` (a folder of PNG frames, a video, or a strip sidecar), keyed by `key` where given: the
@@ -413,7 +432,7 @@ def load(source: Path, *, key: str | None, work: Path, frames: tuple[int, int | 
         kind = "frames"
     elif source.name.endswith(".strip.json"):
         meta = json.loads(source.read_text(encoding="utf-8"))
-        sheet = Image.open(source.with_name(source.name[: -len(".json")] + ".png")).convert("RGBA")
+        sheet = Image.open(_strip_image(source)).convert("RGBA")
         n, w, h = (int(meta[k]) for k in ("frames", "w", "h"))
         if sheet.size != (n * w, h):
             raise ValueError(f"{source}: the strip's size disagrees with its sidecar")
@@ -560,6 +579,24 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--report", type=Path, help="also write the report here (JSON)")
 
 
+def _report_path(target: Path, *, source: Path | None, log: Path | None, holds: Sequence[Path]) -> Path:
+    out = Path(target).expanduser().resolve()
+    inputs = hold_list_files(holds)
+    if log is not None:
+        inputs.append(Path(log).expanduser())
+    if source is not None:
+        source = Path(source).expanduser().resolve()
+        inputs.append(source)
+        if source.is_dir():
+            inputs.extend(source.glob("*.png"))
+        elif source.name.endswith(".strip.json"):
+            inputs.append(_strip_image(source))
+    for path in inputs:
+        if same_folder(path, out):
+            raise ValueError(f"--report cannot overwrite an input: {path}")
+    return out
+
+
 def run(**kwargs: object) -> int:
     """Read once; print the report. 0, or 1 under --gate with a hold on no list; 2 on an error, a reading that read
     nothing among them (its report printed and written, `inspected` 0, with or without --gate)."""
@@ -568,6 +605,8 @@ def run(**kwargs: object) -> int:
     args = namespace_from_kwargs(parser, kwargs)
     nothing: NothingRead | None = None
     try:
+        out = (_report_path(args.report, source=args.source, log=args.log, holds=args.holds)
+               if args.report is not None else None)
         try:
             report = read(source=args.source, key=args.key, box=args.box, log=args.log, log_figures_=args.log_figure,
                           lists=args.holds, scene=args.scene, frames=args.frames, figure=args.figure)
@@ -576,8 +615,7 @@ def run(**kwargs: object) -> int:
                 raise
             report, nothing = exc.report, exc
         payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-        if args.report is not None:
-            out = Path(args.report).expanduser().resolve()
+        if out is not None:
             out.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_text(out, payload)
     except (ValueError, OSError) as exc:

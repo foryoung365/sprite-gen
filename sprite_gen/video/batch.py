@@ -1060,7 +1060,7 @@ def run_item(
 
 def _finish_ego_flow_item(prepared: _PreparedItem, batch_report: dict[str, Any], job: dict[str, Any],
                           batch_error: str | None) -> dict[str, Any]:
-    from sprite_gen.gen import ego_flow_video
+    from sprite_gen.gen import ego_flow_video, video as video_mod
 
     result = prepared.result
     if (clip_job := prepared.clip_job) is not None:
@@ -1076,6 +1076,7 @@ def _finish_ego_flow_item(prepared: _PreparedItem, batch_report: dict[str, Any],
             video_result = ego_flow_video.publish_video(request, clip_job.spec, clip_job.download.read_bytes(),
                                                         ego_flow.job_metadata(batch_report, job),
                                                         elapsed_seconds=time.monotonic() - clip_job.started)
+            video_mod.record_held(video_result, verb="video-set")
             payload = video_result.to_dict()
             if clip_job.end_digest is not None:
                 payload["end_frame_sha256"] = clip_job.end_digest
@@ -1592,6 +1593,18 @@ def run_set(
     for r in results:
         if r.get("ok") and r["item"] in aligned_items and "cycle_align" not in r["loop"] and (fill_held != "off" or out_fps is not None):
             cut_again_unaligned(r, fill_held=fill_held, out_fps=out_fps)
+    if qa == "on":
+        for r in results:
+            if not r.get("ok") or "cycle_align" not in r["loop"]:
+                continue
+            item_dir = Path(r["dir"])
+            report_path = item_dir / "loop.report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            r["loop"]["qa"] = report["qa"] = loop_mod.inspect_export(
+                item_dir / "loop", r["item"], state=r["state"], body_plan=loop_mod.qa_body_plan(body_plan),
+                view=r["direction"], facing=r.get("turned", "right"), config=qa_config,
+            )
+            loop_mod.write_loop_report(report_path, report)
     table = write_table(results, root / "table.md", both=both)
     failed = [r["item"] for r in results if not r.get("ok")] + [f"cycle-align:{st}" for st, a in aligned.items() if not a.get("ok")]
     # What the set left undone for want of RIFE — never a failure, never silent.

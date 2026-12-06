@@ -37,7 +37,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from collections.abc import Collection
@@ -2448,8 +2448,13 @@ def _cell_record(strip_bytes: bytes, cells: list[Image.Image], *, start: int, le
         for k, cell in ((frame(c), cell) for c, cell in zip(samples, cells))]}
 
 
-def _inspect_export(out_dir: Path, name: str, *, state: str | None, body_plan: str | None,
-                    view: str | None, facing: str | None, config: Path | None) -> dict[str, Any]:
+def qa_body_plan(bodies: list[body_plan_mod.Body] | None) -> str | None:
+    plans = {body.plan for body in bodies or []}
+    return next(iter(plans)) if len(plans) == 1 and plans <= accept_sprite.BODY_PLANS else None
+
+
+def inspect_export(out_dir: Path, name: str, *, state: str | None, body_plan: str | None,
+                   view: str | None, facing: str | None, config: Path | None) -> dict[str, Any]:
     report_path = (out_dir / f"{name}.qa.json").resolve()
     exit_code = accept_sprite.run_cli(
         source=out_dir / f"{name}.strip.json", action=state or None, body_plan=body_plan,
@@ -2498,7 +2503,13 @@ def cut_again(report: dict[str, Any], out_dir: Path, *, report_path: Path, **ask
     frames_dir = Path(str(report.get("frames_dir", "")))
     if not frames_dir.is_dir():
         raise ValueError(f"its frames are no longer at {frames_dir}")
-    kw = {**args, **asked}
+    kw = dict(args)
+    for key in ("color_lock_master", "qa_config"):
+        if kw.get(key) is not None:
+            kw[key] = Path(kw[key])
+    if kw.get("body_plan") is not None:
+        kw["body_plan"] = [body_plan_mod.Body(**body) for body in kw["body_plan"]]
+    kw.update(asked)
     regions = kw.pop("anchor_regions", None)
     contacts = kw.pop("contacts", None)
     return run_loop(frames_dir, out_dir, report_path=report_path, anchor_regions=[tuple(r) for r in regions] if regions else None,
@@ -2776,11 +2787,17 @@ def _cut_loop(
                      "name": name, "cycle_mode": cycle_mode, "gif_fps": gif_fps, "start": start, "length": length,
                      "strip_height": strip_height, "body_height": body_height, "anchor": anchor,
                      "anchor_regions": [list(r) for r in anchor_regions] if anchor_regions is not None else None,
-                     "repair": repair, "facing": facing, "jolt_max": jolt_max, "head_step_max": head_step_max,
+                     "repair": repair, "facing": qa_facing, "pin_tolerance": pin_tolerance,
+                     "jolt_max": jolt_max, "head_step_max": head_step_max,
                      "size_hold": size_hold, "steps": steps, "overlap_wrap": overlap_wrap, "wrap_blend": wrap_blend,
                      "unfixed": unfixed, "seam_pop_max": seam_pop_max, "view": view, "body_turn": body_turn,
                      "fill_held": fill_held, "out_fps": out_fps, "air_retime": air_retime, "meters_per_px": meters_per_px,
-                     "contacts": list(contacts) if contacts is not None else None},
+                     "contacts": list(contacts) if contacts is not None else None,
+                     "action_retime": action_retime, "hit_frame": hit_frame, "hit_stop_ms": hit_stop_ms,
+                     "color_lock": color_lock, "color_lock_strength": color_lock_strength,
+                     "color_lock_master": str(Path(color_lock_master).expanduser().resolve()) if color_lock_master is not None else None,
+                     "body_plan": [asdict(body) for body in body_plan] if body_plan is not None else None,
+                     "qa": qa, "qa_config": str(Path(qa_config).expanduser().resolve()) if qa_config is not None else None},
     }
     if lead is not None:
         # `search_from`: the first clip frame the search read (0: the whole clip, or a cut the caller named).
@@ -3289,6 +3306,7 @@ def _cut_loop(
     # A cut played once carries its root motion (docs/video-pipeline.md, "Root motion"), read against the clip's floor.
     floor = root_motion_mod.clip_floor(files) if cycle["kind"] in root_motion_mod.KINDS else None
     action_retimed = None
+    action_times = None
     local_hit_frame: int | None = None
     if hit_frame is not None:
         local_hit_frame = int(hit_frame) - i
@@ -3357,6 +3375,7 @@ def _cut_loop(
             print(f"video-loop: warning: {name}: {line}", file=sys.stderr)
         if held_record["out_fps"]["applied"]:
             if action_retimed is not None:
+                action_times = held_record["out_fps"]["times"]
                 held_record["out_fps"]["source_frames"] = [
                     action_retimed["source_frames"][sf] if sf is not None else None
                     for sf in held_record["out_fps"]["source_frames"]
@@ -3461,8 +3480,7 @@ def _cut_loop(
     if state:
         # `video-cycle-align` reads the gait floor of this state when it screens a loop for two cycles.
         strip_meta["state"] = str(state).strip().lower()
-    plans = {body.plan for body in body_plan or []}
-    single_body_plan = next(iter(plans)) if len(plans) == 1 and plans <= accept_sprite.BODY_PLANS else None
+    single_body_plan = qa_body_plan(body_plan)
     if single_body_plan and single_body_plan != body_plan_mod.BIPED:
         strip_meta["body_plan"] = single_body_plan
     if "steps" in cycle:
@@ -3484,6 +3502,18 @@ def _cut_loop(
     strip_meta["holds"] = held_fill_mod.strip_holds(
         held_fill_mod.intended(held_record) + (held_fill_mod.intended(held_record["again"]) if held_record.get("again") else []),
         strip_meta["sample_indices"], upsampled)
+    if action_retimed is not None and retimed is None:
+        action = report_base["action_retime"]
+        if action["hit_stop_ms"] > 0:
+            # Only repeats inserted by action retiming are new holds. Use the retimed chronology, before upsampling
+            # maps it to source frames, so a refused in-between outside the hold cannot extend its range.
+            sources = action["source_indices"]
+            repeats = [a == b for a, b in zip(sources, sources[1:])]
+            hit_stops = [{"from": r["start"], "to": r["start"] + r["length"] - 1,
+                          "kind": "hit-stop", "reason": "action retiming held the impact pose"}
+                         for r in held_fill_mod.runs(repeats)]
+            strip_meta["holds"].extend(held_fill_mod.strip_holds(hit_stops, strip_meta["sample_indices"], action_times))
+            strip_meta["holds"].sort(key=lambda hold: hold["from"])
     if cycle["kind"] in root_motion_mod.KINDS:
         # Where the body is in each cell, what each touches and the air (docs/video-pipeline.md, "Root motion"): read on
         # the cells' frames as delivered, each at its time as it plays.
@@ -3701,8 +3731,8 @@ def _cut_loop(
     elif cycle["kind"] == "lifetime":
         qa_result = {"status": "skipped", "reason": "lifetime effect"}
     else:
-        qa_result = _inspect_export(out_dir, name, state=state, body_plan=single_body_plan,
-                                    view=view, facing=qa_facing, config=qa_config)
+        qa_result = inspect_export(out_dir, name, state=state, body_plan=single_body_plan,
+                                   view=view, facing=qa_facing, config=qa_config)
     payload = {
         **report_base,
         "kind": REPORT_KIND,
@@ -3826,9 +3856,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fill-held", choices=held_fill_mod.MODES, default="auto",
                         help="neighbour cells of the cut that show the same picture (a frame shown twice or three times): auto "
                              "(default) makes each run of them again with RIFE's frames between the pose before and the pose "
-                             f"after, the cut's length, beat, first and last cells and wrap kept, and a run longer than "
-                             f"{held_fill_mod.HOLD_MAX} cells, the opening or closing pose of a cut played once, a loop's last "
-                             "cells and a cut drawn on twos or threes kept as filmed; off cuts them as filmed. Either way the report and the strip metadata record "
+                             "after, including across a loop's wrap. It preserves the cut's timing, runs longer than "
+                             f"{held_fill_mod.HOLD_MAX} cells, the opening and closing poses of a cut played once, "
+                             "and cuts drawn on twos or threes. Off keeps the filmed frames. The report and strip metadata record "
                              "the held runs and the poses over the cells (`held_fill`, docs/loop-repair.md section 7); with no "
                              "RIFE installed the cells are shown as filmed, with a warning. A loop at the clip's rate whose "
                              f"cells auto made again is cut again with the fill off and that cut is kept as {CYCLE_SOURCE_DIR}/ "

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -85,6 +86,21 @@ def test_a_file_ffmpeg_cannot_read_is_named_not_read(tmp_path):
     record = video.read_held(clip)
     assert record["read"] is False and record["why"].startswith(("ffprobe found no video stream", "ffmpeg could not read"))
     assert video.held_lines(clip, record)[0].startswith("fake.mp4: its frames were not read for a picture shown again — ")
+
+
+def test_decoder_can_report_errors_before_yielding_a_frame(tmp_path, monkeypatch):
+    probe = subprocess.CompletedProcess([], 0, '{"streams":[{"width":8,"height":8}]}', "")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: probe)
+    launch = subprocess.Popen
+
+    def noisy_decoder(command, **kwargs):
+        assert kwargs["stderr"] != subprocess.PIPE
+        return launch([sys.executable, "-c", "import sys; sys.stderr.write('bad frame' * 131072); sys.exit(1)"],
+                      **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", noisy_decoder)
+    result = video.read_held(tmp_path / "broken.mp4")
+    assert result["read"] is False and "bad frame" in result["why"]
 
 
 def test_a_clip_of_the_canvas_alone_is_named_not_read(tmp_path):

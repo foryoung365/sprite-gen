@@ -145,6 +145,14 @@ def test_a_log_names_the_keys_that_hold_figures(tmp_path: Path) -> None:
     assert code == 2 and "--log-figure" in err and "hero" in err
 
 
+def test_a_log_requires_json_objects_and_names_the_invalid_line(tmp_path: Path) -> None:
+    log = tmp_path / "cells.jsonl"
+    log.write_text('{"hero":"run 0"}\n["hero"]\n', encoding="utf-8")
+    code, report, err = read("--log", str(log), "--log-figure", "hero", "--gate")
+    assert code == 2 and not report
+    assert f"{log.name}:2: a log line must be a JSON object" in err
+
+
 def test_a_listed_hold_is_listed_and_an_unlisted_one_fails_the_gate(tmp_path: Path) -> None:
     source = str(save(scene(POSES), tmp_path / "frames"))
     listed = tmp_path / "meant.holds.json"
@@ -277,10 +285,36 @@ def test_the_python_reading_matches_the_command(tmp_path: Path) -> None:
 
 
 def test_a_report_is_written_where_asked(tmp_path: Path) -> None:
-    out = tmp_path / "out" / "holds.json"
-    code, report, err = read("--source", str(save(scene(POSES), tmp_path / "frames")), "--report", str(out))
+    source = save(scene(POSES), tmp_path / "frames")
+    out = source / "report.json"
+    code, report, err = read("--source", str(source), "--report", str(out))
     assert code == 0, err
     assert json.loads(out.read_text()) == report and report["kind"] == holds.REPORT_KIND
+
+
+@pytest.mark.parametrize("input_kind", ["log", "frame", "strip", "sheet", "hold-list"])
+def test_report_refuses_to_overwrite_inputs(tmp_path: Path, input_kind: str) -> None:
+    if input_kind == "log":
+        source_file = tmp_path / "cells.jsonl"
+        source_file.write_text('{"hero":"run 0"}\n{"hero":"run 1"}\n', encoding="utf-8")
+        args = ["--log", str(source_file), "--log-figure", "hero"]
+    elif input_kind in ("strip", "sheet"):
+        sidecar = strip(tmp_path, [figure(0), figure(1)], {})
+        source_file = sidecar if input_kind == "strip" else sidecar.with_suffix(".png")
+        args = ["--source", str(sidecar)]
+    else:
+        source = save(scene([0, 1]), tmp_path / "frames")
+        args = ["--source", str(source)]
+        source_file = source / "0000.png"
+        if input_kind == "hold-list":
+            source_file = tmp_path / "meant.holds.json"
+            source_file.write_text('{"holds":[]}', encoding="utf-8")
+            args += ["--holds", str(tmp_path)]
+    original = source_file.read_bytes()
+    code, report, err = read(*args, "--report", str(source_file))
+    assert code == 2 and not report
+    assert "--report cannot overwrite an input" in err
+    assert source_file.read_bytes() == original
 
 
 # --- a figure in a few pixels, specks, and a reading of nothing -------------------------------------------------------

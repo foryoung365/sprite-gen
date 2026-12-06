@@ -504,6 +504,10 @@ def test_gen_set_batches_stage_and_reuses_successful_rows(
 def video_postprocess(monkeypatch):
     processed = []
 
+    def read_held(clip):
+        assert clip.read_bytes() == MP4
+        return {"read": True, "cells": 10, "poses": 9, "held_runs": [{"start": 3, "length": 2}]}
+
     def frames(clip, out, **kwargs):
         assert clip.read_bytes() == MP4
         report = json.loads((clip.parent / "clip.report.json").read_text())
@@ -522,6 +526,7 @@ def video_postprocess(monkeypatch):
 
     monkeypatch.setattr(batch.frames_mod, "run_frames", frames)
     monkeypatch.setattr(batch.loop_mod, "run_loop", loop)
+    monkeypatch.setattr(video, "read_held", read_held)
     monkeypatch.setattr(framing_guard, "check_first_frame_scale", lambda *args: {"checked": True, "passed": True})
     return processed
 
@@ -591,7 +596,9 @@ def test_video_set_batches_clips_and_retries_only_missing_items(
     assert report["end_frame_sha256"] == hashlib.sha256(end.read_bytes()).hexdigest()
     assert report["extra"]["workflow_id"] == "workflow-front-attack"
     assert report["auth_source"] == "ego-lite-login"
-    assert (attack_dir / "clip.log").is_file()
+    assert report["held"] == {"read": True, "cells": 10, "poses": 9, "held_runs": [{"start": 3, "length": 2}]}
+    assert json.loads((attack_dir / "clip.log").read_text(encoding="utf-8"))["held"] == report["held"]
+    assert "video-set: warning: clip.mp4 shows one picture on frames 3-4" in capsys.readouterr().err
     idle_dir = root / "front-idle"
     assert not (idle_dir / "clip.mp4").exists() and not (idle_dir / "clip.report.json").exists()
     assert "synthetic clip refusal" in (idle_dir / "clip.log").read_text()

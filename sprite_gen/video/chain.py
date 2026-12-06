@@ -51,7 +51,7 @@ from PIL import Image
 
 from sprite_gen._deps import np
 from sprite_gen.qa import holds as holds_mod
-from sprite_gen.spec.runio import atomic_write_text, refuse_overlap
+from sprite_gen.spec.runio import refuse_overlap, same_folder
 from sprite_gen.util.cli_kwargs import namespace_from_kwargs
 from sprite_gen.util.console import utf8_streams
 from sprite_gen.video import evidence as evidence_mod
@@ -82,12 +82,14 @@ class ChainRefused(ValueError):
 @dataclass
 class Piece:
     name: str
+    given: Path
     folder: Path
     files: list[Path]  # every frame of the clip, in name order: a join's closer poses may lie past the piece
     first: int
     last: int
     key: str | None
     fps: float | None
+    report: Path | None
     start: int = 0  # the chain's number of its first frame
 
     @property
@@ -99,11 +101,6 @@ class Piece:
 
 
 # --- the pieces -------------------------------------------------------------------------------------------------------
-
-def _frames_report(folder: Path) -> dict[str, Any]:
-    path = folder.parent / FRAMES_REPORT
-    return json.loads(path.read_text(encoding="utf-8")) if folder.name == KEYED and path.is_file() else {}
-
 
 def _stated_key(report: dict[str, Any]) -> str | None:
     """The key a `video-frames` report says its frames were keyed on; a report that says only `auto` says none."""
@@ -124,15 +121,19 @@ def read_piece(spec: str) -> Piece:
         first, last = int(parts[1]), int(parts[2])
     except ValueError:
         raise ChainRefused(f"--piece {spec!r}: FROM and TO are whole frame numbers from 0") from None
-    given = Path(parts[0]).expanduser().resolve()
-    folder = given / KEYED if (given / KEYED).is_dir() else given
+    given = Path(parts[0]).expanduser()
+    resolved = given.resolve()
+    folder = resolved / KEYED if (resolved / KEYED).is_dir() else resolved
     files = sorted(folder.glob("*.png"))
     if not files:
         raise ChainRefused(f"piece {name}: no *.png frames in {folder}")
     if not 0 <= first <= last < len(files):
         raise ChainRefused(f"piece {name}: frames {first}..{last}, and {folder} holds frames 0..{len(files) - 1}")
-    report = _frames_report(folder)
-    return Piece(name, folder, files, first, last, _stated_key(report), report.get("fps"))
+    receipt = folder.parent / FRAMES_REPORT
+    if folder.name == KEYED and receipt.is_file():
+        report = json.loads(receipt.read_text(encoding="utf-8"))
+        return Piece(name, given, folder, files, first, last, _stated_key(report), report.get("fps"), receipt)
+    return Piece(name, given, folder, files, first, last, None, None, None)
 
 
 def _one_key(pieces: Sequence[Piece], key: str | None) -> str:
@@ -444,6 +445,54 @@ def _said_runs(row: dict[str, Any]) -> str:
     return ", ".join(str(r["from"]) if r["from"] == r["to"] else f"{r['from']}-{r['to']}" for r in row["unlistedRuns"])
 
 
+def _same_output_location(a: Path, b: Path) -> bool:
+    """Compare paths to frame directories that may not have been created yet."""
+    needs_case_check = False
+    while a.parts != b.parts:
+        if a.exists() or b.exists():
+            if not same_folder(a, b):
+                return False
+            break
+        if a.name.casefold() != b.name.casefold() or a == a.parent or b == b.parent:
+            return False
+        needs_case_check |= a.name != b.name
+        a, b = a.parent, b.parent
+    if not needs_case_check:
+        return True
+    ancestor = next(folder for folder in (a, *a.parents) if folder.is_dir())
+    with tempfile.TemporaryDirectory(prefix=".sprite-gen-case-", dir=ancestor) as directory:
+        probe = Path(directory)
+        return same_folder(probe, probe.with_name(probe.name.swapcase()))
+
+
+def _report_target(pieces: Sequence[Piece], places: Path | None, holds: Sequence[Path], hold_files: Sequence[Path],
+                   out_dir: Path, report_path: Path | None) -> Path:
+    keyed = out_dir / KEYED
+    folders = {folder.name: folder for folder in (keyed, refused_dir(keyed))}
+    frame_outputs = {f"{name} in --out-dir": folder for name, folder in folders.items()}
+    report_label = "--report" if report_path is not None else f"{REPORT_NAME} in --out-dir"
+    report = Path(report_path or out_dir / REPORT_NAME).expanduser()
+    refuse_overlap({report_label: report}, frame_outputs, verb=PROG)
+    target = report.resolve()
+    # The frame outputs might not exist yet, so their names must be checked too.
+    for entry in (target, *target.parents):
+        name = entry.name.casefold()
+        if name in folders and _same_output_location(entry, folders[name]):
+            raise SystemExit(f"{PROG}: {report_label} overlaps {name} in --out-dir: {target}")
+    if target.is_dir() or out_dir.is_relative_to(target):
+        raise SystemExit(f"{PROG}: {report_label} must name a report file: {target}")
+
+    inputs: dict[str, Path | None] = {"--places": places}
+    inputs.update({f"--holds {path}": path for path in (*holds, *hold_files)})
+    for piece in pieces:
+        inputs[f"piece {piece.name}"] = piece.given
+        inputs[f"frames of {piece.name}"] = piece.folder
+        inputs[f"{FRAMES_REPORT} of {piece.name}"] = piece.report
+        inputs.update({f"{file.name} of {piece.name}": file for file in piece.files})
+    refuse_overlap(inputs, {**frame_outputs, report_label: target}, verb=PROG)
+    return target
+
+
 def make_chain(pieces: Sequence[str], out_dir: Path, *, bridge: Sequence[int] = (), places: Path | None = None, out_fps: float | None = None,
                fps: float | None = None, key: str | None = None, holds: Sequence[Path] = (), scene: str | None = None, figure: str = "figure",
                fill_held: str = "auto", gate: bool = False, near: int = NEAR, refuse: str | None = None, report_path: Path | None = None,
@@ -481,14 +530,12 @@ def make_chain(pieces: Sequence[str], out_dir: Path, *, bridge: Sequence[int] = 
     off = [p for p in asked or [] if not 0 <= p <= count - 1]
     if off:
         raise ChainRefused(f"--places: {off[0]:g} is off the chain, whose frames are numbered 0..{count - 1}")
-    entries = holds_mod.for_scene(holds_mod.read_lists(holds), scene)
     out_dir = Path(out_dir).expanduser().resolve()
-    target = Path(report_path or out_dir / REPORT_NAME).expanduser().resolve()
-    keyed_dir, refused = out_dir / KEYED, refused_dir(out_dir / KEYED)
-    refuse_overlap({**{f"piece {p.name}": p.folder for p in chain_pieces}, **({"--places": Path(places)} if places else {}),
-                    **{f"--holds {h}": Path(h) for h in holds}},
-                   {"keyed in --out-dir": keyed_dir, "keyed.refused in --out-dir": refused,
-                    ("--report" if report_path else f"{REPORT_NAME} in --out-dir"): target}, verb=PROG)
+    keyed_dir = out_dir / KEYED
+    refused = refused_dir(keyed_dir)
+    hold_files = holds_mod.hold_list_files(holds)
+    target = _report_target(chain_pieces, places, holds, hold_files, out_dir, report_path)
+    entries = holds_mod.for_scene(holds_mod.read_lists(holds), scene)
     size, box = _canvas_and_box(chain_pieces)
     base: dict[str, Any] = {
         "kind": REPORT_KIND, "producer": evidence_mod.engine_identity(),

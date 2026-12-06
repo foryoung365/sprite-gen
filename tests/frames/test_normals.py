@@ -126,3 +126,52 @@ def test_cli_rejects_missing_input_and_negative_strength(tmp_path: Path) -> None
     _disc_sprite().save(src)
     with pytest.raises(SystemExit):
         cli.main(["normal-map", str(src), "--strength", "-0.5"])
+
+
+@pytest.mark.parametrize("option", ["strength", "scale", "radius", "volume", "emboss"])
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_cli_rejects_nonfinite_options(tmp_path: Path, option: str, value: str) -> None:
+    src = tmp_path / "hero.png"
+    _disc_sprite().save(src)
+    with pytest.raises(SystemExit, match=rf"--{option} must be .*finite"):
+        cli.main(["normal-map", str(src), f"--{option}", value])
+    assert not normals.normal_path(src).exists()
+
+
+def test_cli_rejects_non_png_inputs_and_outputs(tmp_path: Path) -> None:
+    src = tmp_path / "hero.jpg"
+    _disc_sprite().convert("RGB").save(src)
+    with pytest.raises(SystemExit, match=r"must have a \.png extension"):
+        cli.main(["normal-map", str(src)])
+    assert not normals.normal_path(src).exists()
+    disguised = tmp_path / "disguised.png"
+    src.rename(disguised)
+    with pytest.raises(SystemExit, match="input must be a single PNG"):
+        cli.main(["normal-map", str(disguised)])
+    src = tmp_path / "hero.png"
+    _disc_sprite().save(src)
+    with pytest.raises(SystemExit, match=r"must have a \.png extension"):
+        cli.main(["normal-map", str(src), "--out", str(tmp_path / "map.jpg")])
+
+
+def test_cli_refuses_to_overwrite_a_sprite_input(tmp_path: Path) -> None:
+    src = tmp_path / "hero.png"
+    _disc_sprite().save(src)
+    original = src.read_bytes()
+    with pytest.raises(SystemExit, match="cannot overwrite the input sprite"):
+        cli.main(["normal-map", str(src), "--out", str(src)])
+    assert src.read_bytes() == original
+
+
+def test_cli_preflights_aliases_of_other_batch_inputs(tmp_path: Path) -> None:
+    src = tmp_path / "frames"
+    src.mkdir()
+    first, second = src / "a.PNG", src / "b.png"
+    _disc_sprite().save(first)
+    _disc_sprite().save(second)
+    original = first.read_bytes()
+    normals.normal_path(second).hardlink_to(first)
+    with pytest.raises(SystemExit, match="cannot overwrite the input sprite"):
+        cli.main(["normal-map", str(src)])
+    assert first.read_bytes() == original
+    assert not normals.normal_path(first).exists()

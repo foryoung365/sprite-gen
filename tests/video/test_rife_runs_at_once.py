@@ -73,4 +73,3 @@ def test_a_frames_two_runs_are_started_together_each_in_a_folder_of_its_own(tmp_
     frame = interpolate(a, b, 0.5)
     assert np.array_equal(np.asarray(frame)[..., 3], np.asarray(a)[..., 3])  # the copying binary: a's coverage
     assert interpolate.calls == 2
-

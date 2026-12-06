@@ -26,7 +26,10 @@ from typing import Any
 from PIL import Image
 
 from sprite_gen._deps import np
+from sprite_gen.spec.assets import finite
+from sprite_gen.spec.runio import atomic_write_set, same_folder
 from sprite_gen.util.cli_kwargs import namespace_from_kwargs
+from sprite_gen.util.console import utf8_streams
 
 SUFFIX = "_n"
 FLAT = (128, 128, 255)
@@ -152,6 +155,7 @@ def normal_path(path: Path) -> Path:
 
 def is_sprite(name: str) -> bool:
     """Whether a file name is a sprite to draw a map for: a PNG that is not itself a map."""
+    name = name.lower()
     return name.endswith(".png") and not name.endswith(SUFFIX + ".png")
 
 
@@ -190,11 +194,18 @@ def write_normal(
 ) -> Path:
     """Write the normal map of one sprite file beside it (or at `out`): the path written."""
     path = Path(path)
-    with Image.open(path) as source:
-        rgba = source.convert("RGBA")
     target = normal_path(path) if out is None else Path(out)
+    if path.suffix.lower() != ".png" or target.suffix.lower() != ".png":
+        raise ValueError("input and output files must have a .png extension")
+    if same_folder(path, target):
+        raise ValueError(f"output cannot overwrite the input sprite: {path}")
+    with Image.open(path) as source:
+        if source.format != "PNG" or source.n_frames != 1:
+            raise ValueError(f"input must be a single PNG image: {path}")
+        rgba = source.convert("RGBA")
+    payload = encode(rgba, scale=scale, strength=strength, radius=radius, volume=volume, emboss=emboss)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(encode(rgba, scale=scale, strength=strength, radius=radius, volume=volume, emboss=emboss))
+    atomic_write_set({target: payload})
     return target
 
 
@@ -212,52 +223,46 @@ def generate_normals(
     """Generate normal maps for a single PNG image or all sprite PNGs in a directory."""
     source = Path(source)
     if not source.exists():
-        raise FileNotFoundError(f"normal-map: input path does not exist: {source}")
+        raise FileNotFoundError(f"input path does not exist: {source}")
+    strength = finite(strength, "--strength")
+    scale = finite(scale, "--scale", positive=True)
+    radius = finite(radius, "--radius", positive=True)
+    volume = finite(volume, "--volume")
+    emboss = finite(emboss, "--emboss")
     if strength < 0:
-        raise ValueError(f"normal-map: --strength must be >= 0 (got {strength})")
-    if scale <= 0:
-        raise ValueError(f"normal-map: --scale must be > 0 (got {scale})")
-    if radius <= 0:
-        raise ValueError(f"normal-map: --radius must be > 0 (got {radius})")
+        raise ValueError(f"--strength must be >= 0 (got {strength})")
 
-    written: list[dict[str, str]] = []
     if source.is_file():
-        target = write_normal(
-            source,
-            scale=scale,
-            strength=strength,
-            radius=radius,
-            volume=volume,
-            emboss=emboss,
-            out=out,
-        )
-        written.append({"input": str(source), "output": str(target)})
-        return written
-
-    if source.is_dir():
-        pattern = "**/*.png" if recursive else "*.png"
-        candidates = sorted(p for p in source.glob(pattern) if p.is_file() and is_sprite(p.name))
+        targets = {source: normal_path(source) if out is None else Path(out)}
+    elif source.is_dir():
+        children = source.rglob("*") if recursive else source.iterdir()
+        candidates = sorted(p for p in children if is_sprite(p.name) and p.is_file())
         if not candidates:
-            raise ValueError(f"normal-map: no sprite PNGs found in {source}")
-        for img_path in candidates:
-            if out is None:
-                target_path = normal_path(img_path)
-            else:
-                rel = img_path.relative_to(source)
-                target_path = Path(out) / rel.with_name(normal_name(rel.name))
-            target = write_normal(
-                img_path,
-                scale=scale,
-                strength=strength,
-                radius=radius,
-                volume=volume,
-                emboss=emboss,
-                out=target_path,
-            )
-            written.append({"input": str(img_path), "output": str(target)})
-        return written
+            raise ValueError(f"no sprite PNGs found in {source}")
+        targets = {path: normal_path(path) if out is None else Path(out) / normal_path(path.relative_to(source))
+                   for path in candidates}
+    else:
+        raise ValueError(f"input must be a PNG file or directory: {source}")
 
-    raise ValueError(f"normal-map: input must be a PNG file or directory: {source}")
+    # Check every target before writing any maps, including aliases of another input in the batch.
+    inputs = {}
+    for path in targets:
+        stat = path.stat()
+        inputs[stat.st_dev, stat.st_ino] = path
+    for target in targets.values():
+        try:
+            stat = target.stat()
+        except FileNotFoundError:
+            continue
+        if (original := inputs.get((stat.st_dev, stat.st_ino))) is not None:
+            raise ValueError(f"output cannot overwrite the input sprite: {original}")
+
+    written = []
+    for path, output in targets.items():
+        target = write_normal(path, scale=scale, strength=strength, radius=radius, volume=volume, emboss=emboss,
+                              out=output)
+        written.append({"input": str(path), "output": str(target)})
+    return written
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -293,6 +298,7 @@ def run(**kwargs: Any) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    utf8_streams()
     parser = argparse.ArgumentParser(prog="sprite-gen normal-map", description=__doc__)
     add_arguments(parser)
     return run(**vars(parser.parse_args(argv)))

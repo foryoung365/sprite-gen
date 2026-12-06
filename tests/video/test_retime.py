@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
+from sprite_gen.qa import holds
 from sprite_gen.video import loop as loop_mod
 from sprite_gen.video import retime as retime_mod
 
@@ -247,3 +248,45 @@ def test_run_loop_threads_hit_frame_hit_stop_and_color_lock_into_strip_meta(tmp_
     assert [e["name"] for e in strip_meta["action_retime"]["events"]] == ["in", "hit", "cancel", "end"]
     assert strip_meta["color_lock"]["applied"] is True
     assert strip_meta["color_lock"]["strength"] == 0.8
+
+
+@pytest.mark.parametrize("out_fps,hit_stop_ms,max_cells,expected", [
+    (None, 120, None, (5, 7)),
+    (50.0, 120, None, (10, 14)),
+    (None, 280, 8, (2, 4)),
+    (None, 0, None, None),
+], ids=["native-rate", "upsampled", "subsampled-strip", "disabled"])
+def test_run_loop_lists_only_the_inserted_hit_stop_on_an_attack_strip(tmp_path, monkeypatch, out_fps, hit_stop_ms, max_cells, expected):
+    frames = _make_attack_frames()
+    frames[11] = frames[10].copy()  # An unrelated filmed repeat on the transition into the impact.
+    frames.append(frames[0].copy())
+    keyed = tmp_path / "keyed"
+    keyed.mkdir()
+    for k, frame in enumerate(frames):
+        frame.save(keyed / f"frame-{k:04d}.png")
+
+    if max_cells is not None:
+        build_strip = loop_mod.build_strip
+        monkeypatch.setattr(loop_mod, "build_strip", lambda frames, **options: build_strip(frames, max_cells=max_cells, **options))
+
+    out = tmp_path / "out"
+    report = loop_mod.run_loop(
+        keyed, out, fps=25.0, state="attack", min_len=None, max_len=None, n_out=None, seam_max=1000.0,
+        name="atk", report_path=None, cycle_mode="pinned", action_retime="auto", hit_frame=11, hit_stop_ms=hit_stop_ms,
+        out_fps=out_fps, interpolate=lambda a, b, t: a.copy(), fill_held="off", repair="off", qa="off",
+    )
+    assert report["action_retime"]["applied"]
+    path = out / "atk.strip.json"
+    strip_meta = json.loads(path.read_text(encoding="utf-8"))
+    hit_stop = [(h["from"], h["to"]) for h in strip_meta["holds"] if h["kind"] == "hit-stop"]
+    if expected is None:
+        assert hit_stop == []
+    else:
+        assert hit_stop == [expected]
+        first, last = expected
+        reading = holds.read(source=path, frames=f"{first}-{last}")["table"]["figure"]
+        assert [(r["from"], r["to"]) for r in reading["listedRuns"]] == [(first + 1, last)]
+        if max_cells is None:
+            assert [(r["from"], r["to"]) for r in reading["unlistedRuns"]] == [(first, first)]
+    if out_fps is not None:
+        assert 15 in report["held_fill"]["out_fps"]["shown_again"]

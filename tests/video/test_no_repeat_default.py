@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from sprite_gen.video import align, held_fill
+from sprite_gen.video import align, body_plan, held_fill
 from sprite_gen.video import loop as loop_mod
 from tests.picture_digest import picture_digest
 from tests.video.held_fill_inputs import N, Between, save, shown_again, walk, walk_at
@@ -120,6 +120,39 @@ def test_a_loop_records_what_its_cut_was_asked_and_is_cut_again_from_it_the_same
     assert [c.tobytes() for c in _cells(tmp_path / "b")] == [f.tobytes() for f in frames[: N + 1]]
     with pytest.raises(ValueError, match="no cut_args"):
         loop_mod.cut_again({k: v for k, v in report.items() if k != "cut_args"}, tmp_path / "c", report_path=tmp_path / "c.json")
+
+
+def test_a_recut_keeps_the_body_plan_colour_lock_and_qa_options(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    master = tmp_path / "master.png"
+    _held_clip()[0].save(master)
+    config = tmp_path / "acceptance.json"
+    config.write_text("{}", encoding="utf-8")
+    source = _cut(tmp_path, "a", _held_clip(), length=N + 1, fill_held="off",
+                  qa="off", qa_config=Path(config.name), body_plan=[body_plan.Body("legless")],
+                  color_lock="on", color_lock_strength=0.6, color_lock_master=Path(master.name),
+                  pin_tolerance=0.03, action_retime="off", hit_frame=3, hit_stop_ms=80)
+    report = json.loads((source / "walk.loop.report.json").read_text(encoding="utf-8"))
+    monkeypatch.chdir(source)
+    destination = tmp_path / "recut"
+    again = loop_mod.cut_again(report, destination, report_path=tmp_path / "recut.json")
+    assert again["qa"] == {"status": "skipped", "reason": "disabled by --qa off"}
+    assert not (destination / "walk.qa.json").exists()
+    assert again["color_lock"]["applied"] and again["color_lock"]["strength"] == 0.6
+    assert _meta(destination)["body_plan"] == "legless"
+    assert again["cut_args"] == report["cut_args"]
+    assert again["cut_args"]["pin_tolerance"] == 0.03
+    assert again["cut_args"]["hit_frame"] == 3 and again["cut_args"]["hit_stop_ms"] == 80
+
+    inspected = []
+
+    def inspect_export(out_dir, name, **options):
+        inspected.append(options)
+        return {"status": "pass", "exit_code": 0}
+
+    monkeypatch.setattr(loop_mod, "inspect_export", inspect_export)
+    loop_mod.cut_again(report, destination, report_path=tmp_path / "recut.json", qa="on")
+    assert inspected == [{"state": "walk", "body_plan": "legless", "view": None, "facing": None, "config": config}]
 
 
 def test_an_effect_s_lifetime_names_its_held_cells(tmp_path, capsys):
@@ -292,7 +325,7 @@ def test_an_aligned_set_with_no_held_cell_is_delivered_as_before(tmp_path):
 # --- video-set: the directions it aligns cut as filmed, the ones no alignment took cut again filled ----------------
 
 
-def _set(monkeypatch, tmp_path, *, align_result, out_fps=None):
+def _set(monkeypatch, tmp_path, *, align_result, out_fps=None, **options):
     from sprite_gen.video import batch
 
     seen: list[dict] = []
@@ -333,15 +366,19 @@ def _set(monkeypatch, tmp_path, *, align_result, out_fps=None):
     # and what this set is asked here is where the fill and the rate go.
     result = batch.run_set(bases=stills, states=["walk", "idle"], root=tmp_path / "set", character=None, duration=3,
                            resolution="720p", key="green", concurrency=1, force=False, gap=0, video_runner=video,
-                           out_fps=out_fps, walk_start="as-given")
+                           out_fps=out_fps, walk_start="as-given", **options)
     return result, seen, again
 
 
 def test_a_set_cuts_the_directions_it_aligns_as_filmed_and_hands_the_alignment_the_fill_and_the_rate(monkeypatch, tmp_path):
     asked: list[dict] = []
+    inspected: list[dict] = []
 
     def align_set(dirs, **kw):
         asked.append(kw)
+        for d in dirs:
+            d.mkdir(exist_ok=True)
+            (d / "aligned").touch()
         return {"length": 10, "lengths": [10, 10], "between": "auto", "made_by_rife": 0, "replaced": 0, "retake": [],
                 "unnamed_feet": [], "feet_given": {}, "warnings": [],
                 "loops": [{"from": 10, "to": 10, "made_by_rife": 0, "turned_by": 0, "turned_on": "stride", "start_foot": None,
@@ -349,8 +386,16 @@ def test_a_set_cuts_the_directions_it_aligns_as_filmed_and_hands_the_alignment_t
                            "held_fill": {"cells": 10, "poses": 10, "held_runs": [], "made": [4],
                                          "before": {"cells": 10, "poses": 9, "held_runs": []}}} for _ in dirs]}
 
+    def inspect_export(out_dir, name, **kw):
+        assert (out_dir / "aligned").is_file()
+        inspected.append(kw)
+        return {"status": "pass", "exit_code": 0}
+
+    monkeypatch.setattr(loop_mod, "inspect_export", inspect_export)
+    config = tmp_path / "acceptance.json"
     # Before, --out-fps with an alignment was refused ("pass --align-cycles off with it").
-    result, seen, again = _set(monkeypatch, tmp_path, align_result=align_set, out_fps=60.0)
+    result, seen, again = _set(monkeypatch, tmp_path, align_result=align_set, out_fps=60.0,
+                               qa_config=config, body_plan=[body_plan.Body("legless")])
     by = {(kw["state"], kw["view"]): (kw["fill_held"], kw["out_fps"]) for kw in seen}
     assert by == {("walk", "front"): ("off", None), ("walk", "back"): ("off", None),
                   ("idle", "front"): ("auto", 60.0), ("idle", "back"): ("auto", 60.0)}
@@ -358,6 +403,12 @@ def test_a_set_cuts_the_directions_it_aligns_as_filmed_and_hands_the_alignment_t
     assert again == []
     walks = [r for r in result["items"] if r["state"] == "walk"]
     assert all(r["loop"]["poses"] == "10/10" and r["loop"]["held_fill"]["made"] == [4] for r in walks)
+    assert inspected == [{"state": "walk", "body_plan": "legless", "view": r["direction"], "facing": "right", "config": config}
+                         for r in walks]
+    assert result["qa_summary"]["passed"] == [r["item"] for r in walks]
+    for r in walks:
+        report_path = Path(r["dir"]) / "loop.report.json"
+        assert json.loads(report_path.read_text(encoding="utf-8"))["qa"] == r["loop"]["qa"]
 
 
 def test_a_direction_cut_for_an_alignment_that_did_not_take_it_is_cut_again_filled(monkeypatch, tmp_path):
