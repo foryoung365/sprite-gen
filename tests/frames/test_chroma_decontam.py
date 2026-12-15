@@ -398,6 +398,27 @@ def test_cutout_reports_what_the_pass_did(tmp_path: Path):
     json.dumps(stats)  # the report is plain JSON
 
 
+@pytest.mark.parametrize("mode", ["off", "auto", "palette"])
+def test_no_palette_exclusion_preserves_pixels_and_stats(mode):
+    raw = _subsample_420(_composite_on(*_render(), GREEN_PAINTED))
+    expected, stats = _key(raw, decontam=mode)
+    for exclusion in (None, np.zeros(raw.shape[:2], dtype=bool)):
+        actual, measured = _key(raw, decontam=mode, decontam_not_subject=exclusion)
+        assert np.array_equal(actual, expected)
+        assert measured == stats
+
+
+def test_excluding_the_entire_interior_leaves_no_palette_to_learn():
+    raw = _subsample_420(_composite_on(*_render(), GREEN_PAINTED))
+    _, interior = _edge(raw)
+    matte, _ = _key(raw, decontam="off")
+    auto, stats = _key(raw, decontam="auto", decontam_not_subject=interior)
+    assert np.array_equal(auto, matte)
+    assert not stats["applied"] and "no interior" in stats["reason"]
+    with pytest.raises(SystemExit, match="no interior"):
+        _key(raw, decontam="palette", decontam_not_subject=interior)
+
+
 def test_video_frames_learn_one_palette_per_clip(tmp_path: Path):
     raws = []
     for t in range(3):

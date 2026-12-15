@@ -1025,21 +1025,20 @@ def run_item(
             # (`sprite-gen video` writes it so), whatever the locale's encoding. One that is not there says nothing;
             # one that is there and cannot be read stops the item, as a cached report that cannot be read does
             try:
-                ran_on = json.loads(clip_report.read_text(encoding="utf-8"))
-            except OSError:
-                ran_on = {}
-            except ValueError as exc:
-                raise SystemExit(f"cannot read the clip report {clip_report}: {exc}") from exc
-            if not isinstance(ran_on, dict):
-                raise SystemExit(f"cannot read the clip report {clip_report}: it holds no JSON object")
-            result["clip"]["auth_source"] = ran_on.get("auth_source")
-            if end_digest is not None:  # the end frame's digest goes into the report: without one the item stops
-                try:
-                    generated = json.loads(clip_report.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
+                generated = json.loads(clip_report.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                if end_digest is not None or not isinstance(exc, FileNotFoundError):
                     raise SystemExit(f"cannot read the clip report {clip_report}: {exc}") from exc
+                generated = {}
+            if not isinstance(generated, dict):
+                raise SystemExit(f"cannot read the clip report {clip_report}: it holds no JSON object")
+            result["clip"]["auth_source"] = generated.get("auth_source")
+            if end_digest is not None:
                 generated["end_frame_sha256"] = end_digest
-                atomic_write_text(clip_report, json.dumps(generated, ensure_ascii=False, indent=2) + "\n")
+                try:
+                    atomic_write_text(clip_report, json.dumps(generated, ensure_ascii=False, indent=2) + "\n")
+                except (OSError, ValueError) as exc:
+                    raise SystemExit(f"cannot write the clip report {clip_report}: {exc}") from exc
 
         finish()
     except CodexUnavailableAsk as exc:

@@ -121,3 +121,33 @@ def test_a_missing_clip_report_stops_an_end_frame_item_saying_so(tmp_path, monke
     item = result["items"][0]
     assert not item["ok"] and "clip report" in item["error"] and "clip.report.json" in item["error"]
     assert result["failed"] == ["front-death"] and (tmp_path / "set" / "set.report.json").is_file()
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "missing-end-frame", "digest-write"])
+def test_a_report_io_failure_stops_only_its_item(tmp_path, monkeypatch, failure):
+    base, final = stand_ins(tmp_path, monkeypatch)
+    root = tmp_path / "set"
+    failed_report = root / "front-death" / "clip.report.json"
+
+    def video_stub(image, prompt, out, report, **kw):
+        out.write_bytes(b"clip")
+        if report == failed_report and failure == "unreadable":
+            report.mkdir()
+        elif report != failed_report or failure == "digest-write":
+            atomic_write_text(report, json.dumps({"prompt": prompt, "auth_source": AUTH}))
+        return 0
+
+    def write_report(path, text):
+        if path == failed_report and failure == "digest-write":
+            raise PermissionError("cannot replace report")
+        atomic_write_text(path, text)
+
+    monkeypatch.setattr(batch, "atomic_write_text", write_report)
+    batch.run_set(bases={"front": base, "back": base}, states=["death"], root=root, character=None, duration=None,
+                  resolution="480p", key="green", concurrency=2, force=False, gap=0, video_runner=video_stub,
+                  end_frames={"front-death": final} if failure != "unreadable" else {})
+    saved = json.loads((root / "set.report.json").read_text(encoding="utf-8"))
+    items = {item["item"]: item for item in saved["items"]}
+    assert saved["failed"] == ["front-death"] and saved["ok"] == 1
+    assert not items["front-death"]["ok"] and str(failed_report) in items["front-death"]["error"]
+    assert items["back-death"]["ok"] and items["back-death"]["clip"]["auth_source"] == AUTH
