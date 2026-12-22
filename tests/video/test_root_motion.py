@@ -363,6 +363,14 @@ def test_video_set_hands_the_switches_to_each_cut_and_says_each_air(monkeypatch,
 
     monkeypatch.setattr(batch.loop_mod, "run_loop", run_loop)
     monkeypatch.setattr(batch, "_staggered_start", lambda gap: None)
+    inspected: list[Path] = []
+
+    class LocalVision:
+        def inspect_facing(self, path: Path, workdir: Path):
+            inspected.append(path)
+            return "right", {}
+
+    monkeypatch.setattr(batch, "_facing_vision", LocalVision)
     still = tmp_path / "side.png"
     Image.new("RGBA", (64, 64), (200, 80, 30, 255)).save(still)
     result = batch.run_set(bases={"side": still}, states=["jump"], root=tmp_path / "set", character=None, duration=3,
@@ -375,3 +383,4 @@ def test_video_set_hands_the_switches_to_each_cut_and_says_each_air(monkeypatch,
         batch.run_set(bases={"side": still}, states=["jump"], root=tmp_path / "set2", character=None, duration=3,
                       resolution="720p", key="green", concurrency=1, force=False, gap=0, video_runner=video,
                       align_cycles="off", air_retime="speed=4")
+    assert inspected == [(tmp_path / "set" / "side.facing.png").resolve()]

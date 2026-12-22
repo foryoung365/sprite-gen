@@ -467,10 +467,19 @@ The still the clip was made from settles it. `video-frames --spill` takes:
 | `small` (default) | only small key-tinted clusters — the still pipeline's rule, byte-identical output |
 | `full` | key-tinted clusters of any size, including faint tints (colour only: alpha is unchanged) |
 | `auto` | keys `--reference` (the still) with the same matte and counts its interior key-hued pixels at the same threshold used by `full`; a share ≤ 0.5 % means the still has no key-coloured material of its own → `full`, otherwise `small` |
+| `reference` | estimates any background-colour cast laid across the clip against `--reference` (the original still) and removes that cast while preserving genuine stronger key-coloured materials already present in the still (requires `--reference` under chroma keying) |
 
 `video-set` passes `--spill auto` with each item's `canvas.png` as the reference (override
-with `--spill small|full`), so a green-free character loses the reflections while a
-character that *is* green keeps its colour. Tiny accents or dark, edge-only material can fall below that reference test; use `--spill small` when preserving those is essential.
+with `--spill small|full|reference`), so a green-free character loses the reflections while a
+character that *is* green keeps its colour. Tiny accents or dark, edge-only material can fall below that reference test; use `--spill small` when preserving those is essential, or `--spill reference` when the subject has its own key-coloured parts alongside a clip-wide key cast.
+
+To remove the same chroma-key cast from an already cut loop without re-cutting or altering alpha, cell geometry, or playback timing, run `video-loop-spill`:
+
+```bash
+sprite-gen video-loop-spill --loop-dir LOOP --name NAME --out-dir OUT --reference STILL --key magenta --report REPORT
+```
+
+`video-loop-spill` reads `<name>.strip.png`, `<name>.strip.json`, `<name>.gif`, and `<name>.webp` from `--loop-dir` and writes the recoloured deliverables to a separate `--out-dir` (`--key` accepts `magenta` or `green`; `--report` is optional). When no pixel changes, all four files are published byte-for-byte unchanged; loops whose cells are held across multiple frames preserve each cell's timing via the greatest common divisor of frame durations.
 
 ### Edges: `--decontam`
 

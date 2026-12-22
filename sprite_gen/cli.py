@@ -23,6 +23,7 @@ from sprite_gen.video import batch as video_batch
 from sprite_gen.video import canvas as video_canvas
 from sprite_gen.video import frames as video_frames
 from sprite_gen.video import loop as video_loop
+from sprite_gen.video import loop_spill as video_loop_spill
 from sprite_gen.video import colour_lock as video_colour_lock
 from sprite_gen.video import clip_prompt as video_prompt
 from sprite_gen.video import align as video_align
@@ -371,6 +372,11 @@ COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None], Callab
         "Find the true period in keyed frames and emit one seamless cycle: strip + meta, transparent GIF, WebP.",
         video_loop.add_arguments,
         video_loop.run,
+    ),
+    "video-loop-spill": (
+        "Remove a chroma-key cast from a finished loop using the original still. Preserve cell geometry and playback timing.",
+        video_loop_spill.add_arguments,
+        video_loop_spill.run,
     ),
     "video-loop-compare": (
         "Compare final loop strip/meta bytes; report improvement, regression or unverified evidence.",
