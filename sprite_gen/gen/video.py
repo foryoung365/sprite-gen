@@ -307,6 +307,7 @@ class VideoRequest:
     direction: str | None = None
     facing: str = "right"
     facing_fix: str = "none"
+    prompt_mode: str | None = None
 
     @property
     def mode(self) -> str:
@@ -524,6 +525,7 @@ def held_lines(clip: Path, record: dict[str, Any]) -> list[str]:
 
 def _validate(request: VideoRequest, *, provider: str | None = None) -> None:
     flow = provider == PROVIDER_EGO_FLOW
+    higgsfield = provider == PROVIDER_HIGGSFIELD
     validate_facing(request.facing, request.facing_fix)
     if request.direction not in (None, *handed_mod.VIEWS):
         raise SystemExit("video: --direction must be side, front, back, front_diagonal or back_diagonal")
@@ -548,7 +550,7 @@ def _validate(request: VideoRequest, *, provider: str | None = None) -> None:
             raise SystemExit(f"video: at most {REFERENCE_MAX} --reference images, got {len(references)}")
         for path in references:
             _require_still(path, "--reference")
-        if not flow and request.resolution == "1080p":
+        if not flow and not higgsfield and request.resolution == "1080p":
             raise SystemExit(
                 f"video: reference-to-video is capped at {REFERENCE_MAX_RESOLUTION}; --resolution 1080p is not available with --reference"
             )
@@ -568,7 +570,7 @@ def _validate(request: VideoRequest, *, provider: str | None = None) -> None:
         raise SystemExit(f"video: --duration must be {DURATION_MIN}..{DURATION_MAX} seconds, got {request.duration}")
     if not flow and request.resolution not in RESOLUTIONS:
         raise SystemExit(f"video: --resolution must be one of {', '.join(RESOLUTIONS)}, got {request.resolution!r}")
-    if not flow and request.aspect_ratio is not None and request.aspect_ratio not in ASPECT_RATIOS:
+    if not flow and not higgsfield and request.aspect_ratio is not None and request.aspect_ratio not in ASPECT_RATIOS:
         raise SystemExit(f"video: --aspect-ratio must be one of {', '.join(ASPECT_RATIOS)}, got {request.aspect_ratio!r}")
 
 
@@ -1146,6 +1148,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--resolution", choices=(*RESOLUTIONS, "360p"), default="720p")
     parser.add_argument("--aspect-ratio", choices=ASPECT_RATIOS, default=None, help="default: the still's own ratio")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--prompt-mode", choices=("precision", "director"), default=None,
+                        help="prompt adherence mode for models that support it (e.g. kling_4_5_preview)")
     audio = parser.add_mutually_exclusive_group()
     audio.add_argument("--audio", dest="generate_audio", action="store_true", default=None, help="ask for generated audio")
     audio.add_argument("--no-audio", dest="generate_audio", action="store_false", help="silent clip")
@@ -1227,6 +1231,7 @@ def _run(args: argparse.Namespace) -> int:
         last_frame=args.last_frame,
         reference_images=list(args.reference_images or []),
         direction=args.direction, facing=args.facing, facing_fix=args.facing_fix,
+        prompt_mode=args.prompt_mode,
     )
     from . import higgsfield_video
     provider = higgsfield_video.video_provider(args.provider)

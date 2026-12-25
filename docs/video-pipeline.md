@@ -27,6 +27,9 @@ still ──video-canvas──▶ canvas.png ──video──▶ clip.mp4 ─�
 | `sprite-gen video-set-sheet` | `sprite_gen/video/set_sheet.py` | the loop directories of one set, each with its `--view` → one sheet: a row per direction in compass order, one cell size, one ground line, every row as cut, + a record and an optional centre picture; the loop directories are only read ([section 7](#7-one-sheet-for-a-set--video-set-sheet)) |
 | `sprite-gen video-stop` | `sprite_gen/video/stop.py` | keyed frames + a walk or run loop → one-shot stop strip (`loop: false`, `hold_last: true`), GIF, WebP, report ([section 8](#8-a-walk-or-run-that-stops--video-stop)) |
 | `sprite-gen video-chain` | `sprite_gen/video/chain.py` | pieces of keyed clips on one canvas played as one move, at the time the caller gives → `keyed/`, `chain.report.json` |
+| `sprite-gen grid-white` | `sprite_gen/video/grid_white.py` | built-in preset or 3D mesh + `--pitch` → `p<deg>_clean/<DIR>.png`, `p<deg>_meta.json`, `p<deg>_turnaround_grid.png` ([section 12](#12-multi-direction-synchronized-grid-workflow-grid-white--grid-turnaround--video-grid)) |
+| `sprite-gen grid-turnaround` | `sprite_gen/video/grid_turnaround.py` | master ref + white-models (or `--from-originals`) → `Originals/`, `Aligned/{512,256}/`, `Atlas/256_atlas.png`, `manifest.json`, offline `Review.html` ([section 12](#12-multi-direction-synchronized-grid-workflow-grid-white--grid-turnaround--video-grid)) |
+| `sprite-gen video-grid` | `sprite_gen/video/grid.py` | multi-direction views (+ design `--reference`) → 4×2/2×2 chroma grid → Kling 4.5 reference-to-video (or `--from-clip`) → `<DIR>/<state>.strip.{png,json}`, `.gif`, `.webp`, `grid_preview.png`, `grid.report.json` ([section 12](#12-multi-direction-synchronized-grid-workflow-grid-white--grid-turnaround--video-grid)) |
 
 ## 1. Canvas — the input frame decides the output frame
 
@@ -1298,6 +1301,31 @@ sprite-gen video-chain --piece over=clips/over:0:45 --piece run=clips/run:12:70 
 | Each place's spacing (`_spacing`) | `held_fill.upsample` has one rate, a list of places has none. |
 | Which faults refuse (`held_fill.FAULTS`, the `refuse` argument through `held_fill._made`, `at_times`, `fill` and `loop.fill_cut`) | The judge had no way to hear what a caller knows of a material. None leaves every other verb as it was. |
 | `video-frames`' `key_read` (`frames.key_kind`, split out of the function that read it) | A report that said only `auto` did not say what the frames were keyed on. |
+
+## 12. Multi-direction synchronized grid workflow: `grid-white` -> `grid-turnaround` -> `video-grid`
+
+For 8-direction (or 4-direction) game characters at arbitrary camera pitch angles (`~15°–55°`, e.g. 2.5D isometric, HD-2D, or 45° tactical high-angle), filming each direction independently with pinned start/end frames can produce gait drift, tempo mismatch, or shuffling feet across directions. The synchronized grid workflow solves this in three modular stages (each usable standalone):
+
+1. **`sprite-gen grid-white`** (`sprite_gen/video/grid_white.py`): renders matte grey clay white-models at any camera elevation (`--pitch 0..80`, default `45.0`) and telephoto focal length (`--lens 95.0`) in standard compass order (`S, SE, E, NE, N, NW, W, SW`). Ships with 5 built-in pure-NumPy 3D presets (`biped`, `mecha`, `crawler`, `tracked`, `flyer`, plus `--handed none|shield-left|weapon-right|dual`) and optional external `--mesh <glb/gltf/obj/fbx>` (headless Blender Cycles when installed, with pure-NumPy `.obj`/`.glb` fallback). Emits `p<deg>_clean/<DIR>.png`, `p<deg>_meta.json` (`ground_pivot_uv`, `head_top_uv`), and a labeled `p<deg>_turnaround_grid.png`.
+2. **`sprite-gen grid-turnaround`** (`sprite_gen/video/grid_turnaround.py`): generates an 8-direction static turnaround from `--ref` + `--white-dir` using Higgsfield `nano_banana_3` (`background=transparent`, 2k PNG, Wave 1 anchor-first then concurrent Wave 2 up to `--max-concurrency 3`, guarded by `--budget-cap`; `--symmetry symmetric` generates 5 unique views and mirrors `SW/W/NW`). Runs torso-to-head vertical raycast pivot registration (so tall overhead weapons do not shrink E/W body scale), premultiplied-alpha LANCZOS scaling, and exports `Aligned/{512,256}/`, `Atlas/256_atlas.png`, `manifest.json`, proof sheets, and a self-contained offline `Review.html`. Pass `--from-originals <dir>` to skip generation and run registration + `Review.html` locally.
+3. **`sprite-gen video-grid`** (`sprite_gen/video/grid.py`):
+   - **Stage A (Compose)**: lays `--views-dir` (or repeatable `--view DIR=PATH`) onto a `4x2` (8 dirs, default `1920×1080` = `480×540`/cell) or `2x2` (`960×540`/cell for wide weapons / 400px+ HD sprites) flat chroma canvas (`--key auto|magenta|green`) with `grid_manifest.json`.
+   - **Stage B (Film)**: builds a pitch-agnostic lockstep treadmill prompt (preserving each cell's original pitch and compass facing; optional `--pitch-note`, `--motion`, `--state`) and submits to `kling_4_5_preview` via pure `--image-references` (`--prompt-mode precision`, no `start_image`/`end_image`, `12.5` credits for 5 s 1080p 16:9). Pass `--dry-run` to inspect the composed grid and prompt without spending credits, or `--from-clip <mp4>` to extract from an existing clip.
+   - **Stage C (Slice & Key)**: decodes via `ffmpeg`, auto-detects Kling 4.5's 24fps alternating near-duplicate pairs to pick clean 12fps distinct drawings (`--cadence auto|stride2|all`), measures actual outer-corner chroma RGB (handling slight magenta/green hue shifts), and runs pure-NumPy border-seeded flood-fill keying, 3×3 rim despill, speck removal, and cell-edge bleed accounting.
+   - **Stage D (Sync Cycle & Export)**: searches for one shared `(start, period)` across all cells simultaneously (`--cycle auto|one-shot|fixed`, `--cycle-focus lower|full`, optional `--target-frames` and `--mirror-pair`), aligns standing height and foot pivot (`--cell-size`, `--body-height`, `--anchor-x`, `--anchor-y`), and writes `<out_dir>/<DIR>/<state>.strip.{png,json}`, `.gif`, `.webp`, `grid_preview.png`, and `grid.report.json`. Exported strips conform directly to `sprite_gen.spec.assets.load_asset` and `sprite_gen.video.set_sheet`.
+
+```bash
+# Stage 1: arbitrary-pitch 8-dir clay white-model (built-in preset or external --mesh)
+sprite-gen grid-white --preset mecha --handed dual --pitch 45 --out-dir white/
+
+# Stage 2: 8-dir static turnaround + torso-raycast alignment + offline Review.html
+sprite-gen grid-turnaround --ref sheet.png --white-dir white/p45_clean \
+  --unit-name C01 --subject-prompt "Blocky yellow cel-shaded mech" --out-dir turnaround/
+
+# Stage 3: 4x2 synchronized Kling 4.5 walk clip -> 8 synchronized loops (or --from-clip mp4)
+sprite-gen video-grid --views-dir turnaround/Aligned/512 --reference sheet.png \
+  --state walk --key auto --out-dir walk_8dir/
+```
 
 ## Related
 

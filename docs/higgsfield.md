@@ -7,7 +7,8 @@ each by name only.
 | Verb | Higgsfield job | Other providers |
 |---|---|---|
 | `gen`, `gen-set`, `logo`, reroll and in-betweens in curation | `gpt_image_2_5` (any image job type with `--model`) | `--provider codex\|grok\|openai` |
-| `video`, `video-set`, `video-resume` | `grok_video_v15` for a still alone; `magi_2` with `--last-frame` (1080p, >=4 s, auto aspect match, framing guard); `seedance_2_0` with `--reference` | `--provider grok`, or `SPRITE_GEN_VIDEO_PROVIDER=grok`; `--model wan3_0` or `SPRITE_GEN_HIGGSFIELD_VIDEO_MODEL=wan3_0` for Wan 3.0 |
+| `video`, `video-set`, `video-resume`, `video-grid` | `grok_video_v15` for a still alone; `magi_2` with `--last-frame` (1080p, >=4 s, auto aspect match, framing guard); `seedance_2_0` with `--reference`; `kling_4_5_preview` for `video-grid` (reference-only `image-references` with `--prompt-mode precision`, 1080p 5 s = 12.5 credits for all 8 directions in lockstep) | `--provider grok`, or `SPRITE_GEN_VIDEO_PROVIDER=grok`; `--model wan3_0` or `SPRITE_GEN_HIGGSFIELD_VIDEO_MODEL=wan3_0` for Wan 3.0 |
+| `grid-turnaround` | `nano_banana_3` (`background=transparent`, `output_format=png`, 2k, `thinking_level=high`, 0.75 credits/image, anchor-first Wave 1 + concurrent Wave 2) | `--from-originals` skips generation and runs local registration + `Review.html` only |
 | `sound` | `mirelo_text_to_audio` (sfx), `sonilo_music` (bgm) | `SPRITE_GEN_SOUND_PROVIDER=elevenlabs` |
 | facing checks, a logo's text read | none: Higgsfield has no vision model, so these run on the Claude subscription (`claude` signed in) | the provider's own check |
 
@@ -90,6 +91,7 @@ Prices measured 2026-10-30, at 1k: `low` 0.25, `medium` 0.5, `high` 1.5 credits;
     `SPRITE_GEN_HIGGSFIELD_VIDEO_MODEL=wan3_0` for `video-set` (`wan3_0` keeps `aspect_ratio=auto`, `generate_audio=false`,
     and 2–30 s duration at 480p/720p/1080p).
 - A clip guided by reference images becomes `seedance_2_0`, which takes them beside a start and an end image.
+- **Kling 4.5 Preview (`--model kling_4_5_preview`, default for `video-grid`)**: supports `480p`/`1080p` (`720p` is normalized to `1080p`), `5` or `10` s duration, `aspect_ratio`, and `--prompt-mode precision|director` (omits `generate_audio`). The server forbids combining `image_references` with `start_image` or `end_image` (`参考图不能与首帧和尾帧同时使用`), so whenever `--reference` is given on `kling_4_5_preview`, `sprite-gen` refuses `--last-frame` early and routes both `--image` (if present) and all `--reference` paths exclusively to `--image-references` (1080p `--reference` is allowed on Higgsfield; Grok retains its 720p cap). Measured price (2026-12-25): 5 s at 1080p 16:9 = `12.5` credits for an entire 4×2 8-direction synchronized walk clip.
 - `SPRITE_GEN_HIGGSFIELD_VIDEO_MODEL=<job_type>` films every clip on one job, which is how `video-set` (it passes
   no model) is moved to another, e.g. `wan3_0` or `kling4_0`. Kling 4.0 takes both frames at 720p or 1080p and is sent
   `mode=image-to-video` (or `reference-to-video` with references). One measured idle (2026-10-30, a pixel-art

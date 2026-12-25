@@ -24,6 +24,9 @@ depends_on:
     - scripts/video_frames.py
     - scripts/video_loop.py
     - scripts/video_set.py
+    - scripts/grid_white.py
+    - scripts/grid_turnaround.py
+    - scripts/video_grid.py
     - scripts/extract_sprite_row_frames.py
     - scripts/interpolate_frames.py
     - scripts/compose_sprite_atlas.py
@@ -98,6 +101,7 @@ front-facing observations also remain unchanged. Mirroring does not preserve lef
 | Continue or edit an existing clip | `video-extend`, `video-edit` | [video](docs/video.md) |
 | A clip run left unfinished (its line or report names a `request_id`): ask for it again, never submit it again | `video-resume --request-id <id>` | [video](docs/video.md#sprite-gen-video-resume--ask-again-for-an-unfinished-generation) |
 | Video sprites (Higgsfield by default; `--provider grok` for Grok; `--provider ego-flow` for Google Flow multi-tab batch) | `video-set` (`--fix`, `--color-lock`, `--hit-stop-ms`) | [video-pipeline](docs/video-pipeline.md), [higgsfield](docs/higgsfield.md#clips), [ego-flow](docs/ego-flow.md#clips) |
+| Multi-direction (8-dir / 4-dir) synchronized sprites at any camera pitch: arbitrary-pitch clay white-models → anchor-first `nano_banana_3` turnaround + torso-pivot registration + offline `Review.html` → Kling 4.5 4×2 / 2×2 lockstep reference-to-video + synchronized loop extraction (`--from-clip` supported) | `grid-white` → `grid-turnaround` → `video-grid` | [video-pipeline](docs/video-pipeline.md#12-multi-direction-synchronized-grid-workflow-grid-white--grid-turnaround--video-grid), [higgsfield](docs/higgsfield.md#clips) |
 | OKLab height-banded chroma lock & colour flicker measurement on keyed frames | `video-color-lock` (or `video-loop --color-lock on`) | [video-pipeline](docs/video-pipeline.md#9-oklab-banded-colour-lock-attack-event-timeline--retake---fix-clauses) |
 | A soft part of a walk loop or cycle frames sways with the body (the Sway layer): an ellipse after `video-cycle-align`, `--read-on <sha256>` for a cut, `--stretch-floor D` for least area, `--frames` for full frames, `--breathe` for the breath drive, a flat share to move a region whole, `--gain-across` for across gain, and `--reference` for a way in or out of a loop | `video-sway` (old name `video-follow`) | [video-pipeline](docs/video-pipeline.md#6-the-sway-layer--video-sway) |
 | Where an ellipse is carried in every other cell, and what the move changes there (an arm crossing a chest moves with it; the stretch, the bend and the seam): a record and boards of every cell, nothing moved; a seam under a third moving region is not counted | `video-sway-inspect` (old name `video-follow-inspect`) | [video-pipeline](docs/video-pipeline.md#inspecting-a-sway--video-sway-inspect) |

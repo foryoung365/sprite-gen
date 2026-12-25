@@ -39,6 +39,8 @@ from sprite_gen.video import restoration as video_restoration
 from sprite_gen.video import source as video_source
 from sprite_gen.video import rife_install
 from sprite_gen.video import face_bake, face_pack
+from sprite_gen.video import grid as video_grid
+from sprite_gen.video import grid_white, grid_turnaround
 from sprite_gen.effects import breathe, recolor, shadow
 from sprite_gen.frames import normals
 from sprite_gen.scene import render, inspect_scene
@@ -434,6 +436,21 @@ COMMANDS: dict[str, tuple[str, Callable[[argparse.ArgumentParser], None], Callab
         "Pieces of keyed clips on one canvas played as one move: where they join and when each frame shows is yours, the frames between, no picture shown again and the record are the engine's.",
         video_chain.add_arguments,
         video_chain.run,
+    ),
+    "grid-white": (
+        "Render arbitrary-pitch 8-direction matte clay white-models (built-in parametric presets or external 3D mesh) with ground-pivot and head-top UV metadata.",
+        grid_white.add_arguments,
+        grid_white.run,
+    ),
+    "grid-turnaround": (
+        "Generate or register an 8-direction static turnaround (anchor-first nano_banana_3 waves, torso-raycast pivot alignment, atlases and offline Review.html).",
+        grid_turnaround.add_arguments,
+        grid_turnaround.run,
+    ),
+    "video-grid": (
+        "Compose multi-direction views onto a chroma grid (4x2/2x2), animate all directions in lockstep via Kling 4.5 reference-to-video, and extract synchronized loops.",
+        video_grid.add_arguments,
+        video_grid.run,
     ),
     # The face layer (docs/face-parts.md): a talking clip's lower face cut to be laid on body motions, and a line baked
     # with the pack's own player.

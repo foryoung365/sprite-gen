@@ -45,8 +45,12 @@ MAGI2_MODELS = ("magi_2",)
 MAGI2_RESOLUTION = "1080p"
 MAGI2_MIN_DURATION = 4
 MAGI2_ASPECT_RATIOS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+KLING45_MODELS = ("kling_4_5_preview",)
+KLING45_RESOLUTIONS = ("480p", "1080p")
+KLING45_DURATIONS = (5, 10)
+KLING45_PROMPT_MODES = ("precision", "director")
 # Jobs with an `auto` aspect ratio and a `generate_audio` switch (the others infer the ratio from the still).
-AUTO_ASPECT_MODELS = ("seedance_2_0", "seedance_2_5", "wan3_0", "minimax_h3", "kling4_0")
+AUTO_ASPECT_MODELS = ("seedance_2_0", "seedance_2_5", "wan3_0", "minimax_h3", "kling4_0", "kling_4_5_preview")
 # Jobs whose `mode` says what the inputs are.
 MODE_MODELS = ("kling4_0",)
 AUDIO_SWITCH_MODELS = ("magi_2", "seedance_2_0", "seedance_2_5", "wan3_0", "veo3_1", "veo3_1_lite")
@@ -100,27 +104,58 @@ def job_for(request, image: Path | None, last_frame: Path | None, references: li
     model = model_for(request)
     duration = int(request.duration)
     resolution = request.resolution
+    prompt_mode = getattr(request, "prompt_mode", None)
     if model in MAGI2_MODELS:
         resolution = MAGI2_RESOLUTION
         duration = max(duration, MAGI2_MIN_DURATION)
         aspect = request.aspect_ratio or _nearest_aspect_ratio(image)
+    elif model in KLING45_MODELS:
+        if resolution == "720p":
+            resolution = "1080p"
+        if resolution not in KLING45_RESOLUTIONS:
+            raise SystemExit(
+                f"video: {model} supports resolution {', '.join(KLING45_RESOLUTIONS)}, got {resolution!r}"
+            )
+        if duration not in KLING45_DURATIONS:
+            duration = min(KLING45_DURATIONS, key=lambda d: abs(d - duration))
+        aspect = request.aspect_ratio or "auto"
     else:
         aspect = request.aspect_ratio or ("auto" if model in AUTO_ASPECT_MODELS else None)
     params: dict[str, Any] = {"prompt": request.prompt, "duration": duration,
                               "resolution": resolution}
     if aspect:
         params["aspect_ratio"] = aspect
+    if model in KLING45_MODELS:
+        resolved_mode = prompt_mode or ("precision" if references else None)
+        if resolved_mode is not None:
+            if resolved_mode not in KLING45_PROMPT_MODES:
+                raise SystemExit(
+                    f"video: {model} supports --prompt-mode {', '.join(KLING45_PROMPT_MODES)}, got {resolved_mode!r}"
+                )
+            params["prompt_mode"] = resolved_mode
     if model in AUDIO_SWITCH_MODELS:
         params["generate_audio"] = bool(request.generate_audio)
     if model in MODE_MODELS:
         params["mode"] = "reference-to-video" if references else "image-to-video"
     media: dict[str, list[Path]] = {}
-    if image is not None:
-        media["start-image"] = [image]
-    if last_frame is not None:
-        media["end-image"] = [last_frame]
-    if references:
-        media["image-references"] = list(references)
+    if model in KLING45_MODELS and references:
+        if last_frame is not None:
+            raise SystemExit(
+                f"video: {model} cannot combine --reference with --last-frame "
+                "(image_references cannot be used with start/end frames)"
+            )
+        refs: list[Path] = []
+        if image is not None:
+            refs.append(image)
+        refs.extend(references)
+        media["image-references"] = refs
+    else:
+        if image is not None:
+            media["start-image"] = [image]
+        if last_frame is not None:
+            media["end-image"] = [last_frame]
+        if references:
+            media["image-references"] = list(references)
     return higgsfield.Job(model, params, media)
 
 
@@ -141,7 +176,7 @@ def generate_video(request):
     from .higgsfield_provider import HiggsfieldProvider
     from .video import VideoResult, _resolved, _validate, side_view_prompt
 
-    _validate(request)
+    _validate(request, provider=PROVIDER_HIGGSFIELD)
     out = request.out.expanduser().resolve()
     image = _resolved(request.image)
     last_frame = _resolved(request.last_frame)
