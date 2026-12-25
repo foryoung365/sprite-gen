@@ -402,3 +402,38 @@ def test_remove_small_specks_drops_detached_border_bleed_sliver() -> None:
     cleaned = grid_mod._remove_small_specks(alpha)
     assert int((cleaned[30:90, 30:90] == 255).sum()) == 3600
     assert int(cleaned[:, 116:].sum()) == 0
+
+
+def test_asymmetric_low_tip_stays_centered_without_shrink(tmp_path: Path) -> None:
+    """Asymmetric low claw/drill tip must not pull horizontal pivot off-center or crush scale."""
+    rgba = np.zeros((200, 200, 4), dtype=np.uint8)
+    # Main wide chassis centered around x=100, y=50..145
+    rgba[50:145, 50:150] = (220, 60, 140, 255)
+    # Single protruding low drill tip at bottom-right (x=150..170, y=145..170)
+    rgba[145:170, 150:170] = (220, 60, 140, 255)
+    _x0, _y0, _x1, _y1, cx, h = grid_mod.measure_rgba_body(rgba)
+    assert h == pytest.approx(120.0)
+    # Old bottom-16% foot_x would be ~160 (way right of torso); body center must stay near ~105
+    assert 95.0 <= cx <= 118.0
+
+    keyed_frames = [[rgba.copy()] for _ in range(4)]
+    cycle_info = {"indices": [0, 1, 2, 3], "loop": True, "period": 4, "start": 0}
+    cadence_info = {"effective_fps": 12.0, "stride": 1, "offset": 0}
+    rep = grid_mod.export_grid_loops(
+        keyed_frames,
+        ["S"],
+        cycle_info=cycle_info,
+        cadence_info=cadence_info,
+        out_dir=tmp_path / "asym_out",
+        state="walk",
+        cell_size=192,
+        anchor_x=0.5,
+        anchor_y=0.78,
+        emit_gif=False,
+        emit_webp=False,
+    )
+    assert rep["dirs"]["S"]["body_h"] >= 115
+    strip_im = np.asarray(Image.open(tmp_path / "asym_out" / "S" / "walk.strip.png"))
+    ys, xs = np.where(strip_im[:, :192, 3] >= 128)
+    cell_cx = 0.5 * (float(xs.min()) + float(xs.max()))
+    assert abs(cell_cx - 96.0) <= 12.0

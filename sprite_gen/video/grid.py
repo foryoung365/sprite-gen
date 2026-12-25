@@ -703,7 +703,7 @@ def _remove_small_specks(
     *,
     min_px: int = 25,
     min_ratio: float = 0.004,
-    border_sliver_ratio: float = 0.15,
+    border_sliver_ratio: float = 0.25,
 ) -> Any:
     """Drop isolated 8-connected foreground specks and detached cell-border bleed slivers."""
     fg = out_a >= ALPHA_BODY
@@ -1068,7 +1068,12 @@ def cut_sync_cycle(
 
 
 def measure_rgba_body(rgba: Any) -> tuple[float, float, float, float, float, float]:
-    """Return (x_min, y_min, x_max, y_max, foot_x, height) for a keyed RGBA frame."""
+    """Return (x_min, y_min, x_max, y_max, center_x, height) for a keyed RGBA frame.
+
+    Uses full-silhouette horizontal median clamped near the bbox center rather than
+    only the bottom 16% slice, so asymmetric legs, claws, or weapon tips do not pull
+    the sprite off-center.
+    """
     ys, xs = np.where(rgba[..., 3] >= ALPHA_BODY)
     if len(xs) == 0:
         ys, xs = np.where(rgba[..., 3] >= ALPHA_SOLID)
@@ -1077,10 +1082,12 @@ def measure_rgba_body(rgba: Any) -> tuple[float, float, float, float, float, flo
         return 0.0, 0.0, float(w - 1), float(h - 1), w / 2.0, float(h)
     x_min, x_max = float(xs.min()), float(xs.max())
     y_min, y_max = float(ys.min()), float(ys.max())
-    foot_cut = y_max - 0.16 * (y_max - y_min)
-    f_xs = xs[ys >= foot_cut]
-    foot_x = float(np.median(f_xs)) if len(f_xs) else float(np.median(xs))
-    return x_min, y_min, x_max, y_max, foot_x, (y_max - y_min + 1.0)
+    bbox_cx = 0.5 * (x_min + x_max)
+    body_w = max(1.0, x_max - x_min)
+    med_x = float(np.median(xs))
+    # Keep horizontal pivot close to both torso mass and bbox midpoint.
+    center_x = max(bbox_cx - 0.15 * body_w, min(bbox_cx + 0.15 * body_w, med_x))
+    return x_min, y_min, x_max, y_max, center_x, (y_max - y_min + 1.0)
 
 
 def _measure_solid_height(im: Image.Image) -> int:
@@ -1246,6 +1253,23 @@ def export_grid_loops(
             max_y_out = max(max_y_out, float(oy.max()))
 
         m = float(margin)
+        eff_fx = target_fx
+        # If asymmetric protrusion overhangs one side while opposite side has room,
+        # shift horizontally within [m, cell_w - 1 - m] before shrinking scale.
+        avail_w = (cell_w - 1 - m) - m
+        span_x = max_x_out - min_x_out
+        if span_x <= avail_w:
+            if min_x_out < m:
+                shift = m - min_x_out
+                eff_fx += shift
+                min_x_out += shift
+                max_x_out += shift
+            elif max_x_out > cell_w - 1 - m:
+                shift = (cell_w - 1 - m) - max_x_out
+                eff_fx += shift
+                min_x_out += shift
+                max_x_out += shift
+
         if (
             min_x_out < m
             or max_x_out > cell_w - 1 - m
@@ -1253,10 +1277,14 @@ def export_grid_loops(
             or max_y_out > cell_h - 1 - m
         ):
             shrink = 1.0
-            if min_x_out < m:
-                shrink = min(shrink, (target_fx - m) / max(1.0, target_fx - min_x_out))
-            if max_x_out > cell_w - 1 - m:
-                shrink = min(shrink, (cell_w - 1 - m - target_fx) / max(1.0, max_x_out - target_fx))
+            if span_x > avail_w:
+                shrink = min(shrink, avail_w / max(1.0, span_x))
+                eff_fx = m + avail_w * 0.5 - ((min_x_out + max_x_out) * 0.5 - eff_fx) * shrink
+            else:
+                if min_x_out < m:
+                    shrink = min(shrink, (eff_fx - m) / max(1.0, eff_fx - min_x_out))
+                if max_x_out > cell_w - 1 - m:
+                    shrink = min(shrink, (cell_w - 1 - m - eff_fx) / max(1.0, max_x_out - eff_fx))
             if min_y_out < m:
                 shrink = min(shrink, (target_gy - m) / max(1.0, target_gy - min_y_out))
             if max_y_out > cell_h - 1 - m:
@@ -1273,7 +1301,7 @@ def export_grid_loops(
             nw = max(1, int(round(src_im.width * scale)))
             nh = max(1, int(round(src_im.height * scale)))
             rs = src_im.resize((nw, nh), Image.Resampling.LANCZOS)
-            px = int(round(target_fx - med_fx * scale))
+            px = int(round(eff_fx - med_fx * scale))
             py = int(round(target_gy - ground_y * scale))
             cell = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
             cell.paste(rs, (px, py), rs)
